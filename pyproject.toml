@@ -62,6 +62,12 @@ rxnforge = "rxnforge.cli:main"
 rxnforge-gui = "rxnforge.gui.launcher:main"
 rxnforge-catalog = "rxnforge.catalog:main"
 
+[project.urls]
+Homepage = "https://github.com/MoazHosnyTaha/RxnForge"
+Repository = "https://github.com/MoazHosnyTaha/RxnForge"
+Issues = "https://github.com/MoazHosnyTaha/RxnForge/issues"
+Changelog = "https://github.com/MoazHosnyTaha/RxnForge/blob/main/CHANGELOG.md"
+
 [tool.setuptools]
 packages = [
   "rxnforge",

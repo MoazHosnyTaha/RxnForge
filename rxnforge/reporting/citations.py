@@ -84,6 +84,7 @@ CITATIONS: dict[str, Citation] = {
         title="RxnForge: A Synthesis-Aware, Multi-Engine De Novo Drug Design Workbench",
         venue="Faculty of Pharmacy, Sinai University (v1.0.0)",
         year=2026,
+        url="https://github.com/MoazHosnyTaha/RxnForge",
     ),
     "rxnflow": Citation(
         key="rxnflow",

@@ -5,7 +5,7 @@ Contributions, bug reports, new docking engine adapters, and workflow improvemen
 ## Development Setup
 
 ```bash
-git clone <your-repo-url> RxnForge
+git clone https://github.com/MoazHosnyTaha/RxnForge.git
 cd RxnForge
 bash install.sh --yes
 ```

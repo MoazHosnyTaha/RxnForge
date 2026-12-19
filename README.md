@@ -13,6 +13,7 @@
   <img src="https://img.shields.io/badge/License-MIT-10B981" alt="MIT License" />
   <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20Ubuntu-E95420?logo=ubuntu&logoColor=white" alt="Linux / Ubuntu" />
   <img src="https://img.shields.io/badge/Version-1.0.0-1B365D" alt="Version 1.0.0" />
+  <a href="https://github.com/MoazHosnyTaha/RxnForge/actions/workflows/ci.yml"><img src="https://github.com/MoazHosnyTaha/RxnForge/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
 ---
@@ -35,7 +36,7 @@
 ## Quick Installation (Linux / Ubuntu)
 
 ```bash
-git clone <your-repo-url> RxnForge
+git clone https://github.com/MoazHosnyTaha/RxnForge.git
 cd RxnForge
 bash install.sh --with-desktop
 ```
@@ -156,6 +157,7 @@ If you use **RxnForge** in your publications, please cite RxnForge alongside ups
   title = {{RxnForge: A Synthesis-Aware, Multi-Engine De Novo Drug Design Workbench}},
   howpublished = {Faculty of Pharmacy, Sinai University (v1.0.0)},
   year = {2026},
+  url = {https://github.com/MoazHosnyTaha/RxnForge},
 }
 
 @inproceedings{seo2025rxnflow,
