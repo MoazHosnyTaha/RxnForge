@@ -1,0 +1,27 @@
+name: rxnforge
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.10.*
+  - pip>=24.0
+  - setuptools>=68
+  - wheel>=0.42
+  - git
+  - rdkit>=2024.09
+  - openbabel>=3.1.0
+  - openmm>=8.1
+  - pdbfixer>=1.9
+  - autogrid>=4.2
+  - pymol-open-source>=3.0
+  - numpy>=1.26,<2.3
+  - scipy>=1.11
+  - pandas>=2.0
+  - matplotlib>=3.8
+  - pillow>=10.0
+  - pyyaml>=6.0
+  - requests>=2.31
+  - biopython>=1.81
+  - lxml>=4.9
+  - rich>=13.0
+  - questionary>=2.0

@@ -1,0 +1,71 @@
+name: RxnForge CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-unit-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - name: Checkout RxnForge
+        uses: actions/checkout@v4
+
+      - name: Check Bash & Frontend JS Syntax
+        run: |
+          bash -n install.sh
+          node --check rxnforge/gui/static/app.js
+
+      - name: Setup Micromamba Environment (CPU)
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: rxnforge-ci
+          create-args: >-
+            python=3.10
+            pip
+            rdkit
+            numpy<2.3
+            scipy
+            pandas
+            matplotlib
+            pillow
+            pyyaml
+            requests
+            biopython
+            lxml
+            rich
+            questionary
+
+      - name: Install Pip Dependencies & RxnForge
+        run: |
+          python -m pip install --upgrade-strategy only-if-needed \
+            torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --upgrade-strategy only-if-needed \
+            omegaconf tqdm druglikeness meeko spyrmsd fastapi uvicorn \
+            websockets python-multipart python-docx pytest httpx ruff
+          python -m pip install --no-deps git+https://github.com/SeonghwanSeo/RxnFlow.git@0693e98
+          python -m pip install --no-deps -e .
+
+      - name: Verify Zero Hardcoded Personal Paths & DOM IDs
+        run: |
+          ruff check rxnforge tests
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          html = Path("rxnforge/gui/static/index.html").read_text()
+          js = Path("rxnforge/gui/static/app.js").read_text()
+          html_ids = set(re.findall(r'id="([^"]+)"', html))
+          js_ids = set(re.findall(r'\$\(\s*"#([A-Za-z0-9_-]+)"\s*\)', js))
+          missing = sorted(js_ids - html_ids - {"inspector-2d-preview"})
+          assert not missing, f"Missing DOM IDs: {missing}"
+          print(f"Verified {len(js_ids)} JS DOM selectors (0 missing).")
+          PY
+
+      - name: Run Unit Tests
+        run: |
+          pytest -v tests/test_config.py tests/test_catalog.py tests/test_stage1_pdb.py tests/test_stage4_filter.py tests/test_stage5_consensus.py

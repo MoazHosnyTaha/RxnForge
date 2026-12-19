@@ -1,0 +1,33 @@
+# Python / Build
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.eggs/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Campaign outputs & large scientific artifacts
+runs/
+*.ckpt
+*.pdbqt
+*.oedu
+*.oeb
+*.oeb.gz
+*.map
+*.fld
+*.xyz
+*.glg
+*.log
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo

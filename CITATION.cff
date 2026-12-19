@@ -1,0 +1,63 @@
+cff-version: 1.2.0
+message: "If you use RxnForge in your research, please cite this software alongside upstream RxnFlow v2 and the invoked docking/QC engines."
+title: "RxnForge: A Synthesis-Aware, Multi-Engine De Novo Drug Design Workbench"
+type: software
+version: 1.0.0
+date-released: 2026-12-19
+license: MIT
+authors:
+  - family-names: "Taha"
+    given-names: "Moaz Hosny"
+    affiliation: "Faculty of Pharmacy, Sinai University"
+keywords:
+  - de novo drug design
+  - GFlowNet
+  - RxnFlow
+  - molecular docking
+  - Uni-Dock
+  - cheminformatics
+  - synthetic accessibility
+  - medicinal chemistry
+  - 3D molecular visualization
+references:
+  - type: conference-paper
+    title: "Generative Flows on Synthetic Pathway for Drug Design"
+    authors:
+      - family-names: "Seo"
+        given-names: "Seonghwan"
+      - family-names: "Kim"
+        given-names: "Minsu"
+      - family-names: "Shen"
+        given-names: "Tony"
+      - family-names: "Ester"
+        given-names: "Martin"
+      - family-names: "Park"
+        given-names: "Jinkyoo"
+      - family-names: "Ahn"
+        given-names: "Sungsoo"
+      - family-names: "Kim"
+        given-names: "Woo Youn"
+    year: 2025
+    collection-title: "Thirteenth International Conference on Learning Representations (ICLR)"
+  - type: article
+    title: "Uni-Dock: GPU-Accelerated Docking Enables Ultralarge Virtual Screening"
+    authors:
+      - family-names: "Yu"
+        given-names: "Yuejiang"
+      - family-names: "Cai"
+        given-names: "Chun"
+      - family-names: "Wang"
+        given-names: "Jiayue"
+      - family-names: "Bo"
+        given-names: "Zonghua"
+      - family-names: "Zhu"
+        given-names: "Zhengdan"
+      - family-names: "Zheng"
+        given-names: "Hang"
+    journal: "Journal of Chemical Theory and Computation"
+    year: 2023
+    volume: 19
+    issue: 11
+    start: 3336
+    end: 3345
+    doi: "10.1021/acs.jctc.2c01145"

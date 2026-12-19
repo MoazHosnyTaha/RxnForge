@@ -1,0 +1,1104 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RxnForge — Synthesis-Aware De Novo Drug Design Workbench</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/rxnforge.svg" />
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="/static/vendor/3Dmol-min.js"
+          onerror="this.onerror=null;this.src='https://3Dmol.org/build/3Dmol-min.js';"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="/assets/rxnforge.svg" alt="RxnForge" class="brand-icon" />
+        <div class="brand-text">
+          <span class="brand-title">RxnForge</span>
+          <span class="brand-sub" id="version-badge">v1.0.0 · Workbench</span>
+        </div>
+      </div>
+
+      <nav class="nav-menu" aria-label="Main navigation">
+        <button class="nav-item active" data-view="dashboard">
+          <span class="nav-glyph">◈</span>
+          <span>Dashboard &amp; Projects</span>
+        </button>
+        <button class="nav-item" data-view="pipeline">
+          <span class="nav-glyph">⚙</span>
+          <span>Pipeline Studio</span>
+        </button>
+        <button class="nav-item" data-view="pose3d">
+          <span class="nav-glyph">❖</span>
+          <span>3D Pose Studio</span>
+          <span class="nav-pill" id="nav-pose-count">0</span>
+        </button>
+        <button class="nav-item" data-view="results">
+          <span class="nav-glyph">▦</span>
+          <span>Results &amp; Analytics</span>
+        </button>
+        <button class="nav-item" data-view="reports">
+          <span class="nav-glyph">◫</span>
+          <span>Reports &amp; Export</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="active-project-card" id="sidebar-project-card">
+          <div class="mini-label">ACTIVE PROJECT</div>
+          <div class="active-project-name" id="sidebar-project-name">No project loaded</div>
+          <div class="active-project-meta" id="sidebar-project-pdb">Select or create a project</div>
+        </div>
+        <div class="sidebar-actions">
+          <button class="btn btn-ghost btn-sm" id="btn-theme-toggle" title="Switch Dark / Publication Light Mode">
+            ◐ Light Mode
+          </button>
+          <button class="btn btn-ghost btn-sm" id="btn-open-about" title="Version, installed tools & BibTeX citation">
+            ℹ About &amp; Cite
+          </button>
+          <button class="btn btn-danger-outline btn-sm" id="btn-shutdown" title="Stop local RxnForge server">
+            ⏻ Shut Down
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <div class="main-column">
+      <!-- Top Telemetry Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 class="view-title" id="topbar-title">Dashboard &amp; Projects</h1>
+          <span class="status-pill pill-muted" id="runner-global-pill">● Idle</span>
+        </div>
+        <div class="telemetry-strip" id="telemetry-strip">
+          <div class="tele-pill"><span class="tele-k">CPU</span><span class="tele-v" id="tele-cpu">—</span></div>
+          <div class="tele-pill"><span class="tele-k">RAM</span><span class="tele-v" id="tele-ram">—</span></div>
+          <div class="tele-pill"><span class="tele-k">GPU</span><span class="tele-v" id="tele-gpu">—</span></div>
+          <div class="tele-pill"><span class="tele-k">VRAM</span><span class="tele-v" id="tele-vram">—</span></div>
+          <div class="tele-pill"><span class="tele-k">DISK</span><span class="tele-v" id="tele-disk">—</span></div>
+        </div>
+      </header>
+
+      <!-- Toast Container -->
+      <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+      <!-- Views Wrapper -->
+      <main class="views-container">
+        <!-- ============================================================ -->
+        <!-- VIEW 1: DASHBOARD & PROJECTS -->
+        <!-- ============================================================ -->
+        <section class="view active" id="view-dashboard">
+          <div class="grid-2-hero">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Create or Open Project</h2>
+                  <p class="muted">Start a new synthesis-aware campaign or resume an existing run folder.</p>
+                </div>
+                <button class="btn btn-accent btn-sm" id="btn-quick-smoke">⚡ Quick Smoke Test (1KE6)</button>
+              </div>
+              <div class="form-grid-3">
+                <div class="field">
+                  <label for="new-proj-dir">Project Directory</label>
+                  <div class="inline-input">
+                    <input type="text" id="new-proj-dir" value="runs/my_campaign" placeholder="runs/my_campaign" />
+                    <button class="btn btn-secondary btn-sm" id="btn-browse-proj-dir" type="button" title="Browse workspace or external drives">📁 Browse…</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="new-proj-pdb">Target PDB ID</label>
+                  <input type="text" id="new-proj-pdb" value="1KE6" maxlength="4" placeholder="1KE6" />
+                </div>
+                <div class="field">
+                  <label for="new-proj-preset">Preset Profile</label>
+                  <select id="new-proj-preset">
+                    <option value="standard">Balanced Standard (Recommended)</option>
+                    <option value="smoke_test">Quick Smoke Test (20 steps)</option>
+                    <option value="thorough">Publication Thorough (2500 steps)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="btn-row mt-12">
+                <button class="btn btn-primary" id="btn-create-project">+ Create Project</button>
+                <button class="btn btn-secondary" id="btn-open-project-path">Open Path</button>
+                <button class="btn btn-ghost" id="btn-toggle-preflight">🩺 Preflight Diagnostics</button>
+              </div>
+            </div>
+
+            <div class="card" id="dashboard-active-summary">
+              <div class="card-header">
+                <div>
+                  <h2>Active Campaign Overview</h2>
+                  <p class="muted" id="dash-active-path">Select a project below to inspect Stages 1–5.</p>
+                </div>
+                <div class="btn-row">
+                  <button class="btn btn-secondary btn-sm" id="btn-dash-goto-pipeline">Configure</button>
+                  <button class="btn btn-primary btn-sm" id="btn-dash-goto-3d">Open 3D Pose Studio →</button>
+                </div>
+              </div>
+              <div class="kpi-grid" id="dash-kpi-grid">
+                <div class="kpi-box"><div class="kpi-label">Target PDB</div><div class="kpi-val" id="kpi-pdb">—</div></div>
+                <div class="kpi-box"><div class="kpi-label">Stage 1 RMSD</div><div class="kpi-val" id="kpi-rmsd">—</div></div>
+                <div class="kpi-box"><div class="kpi-label">Best Vina</div><div class="kpi-val" id="kpi-vina">—</div></div>
+                <div class="kpi-box"><div class="kpi-label">PoseBusters</div><div class="kpi-val" id="kpi-pb">—</div></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 5-Stage Visual Pipeline Stepper -->
+          <div class="card mt-16">
+            <div class="card-header">
+              <div>
+                <h2>Pipeline Progress (Stages 1–5)</h2>
+                <p class="muted">Click any stage to configure parameters or trigger a targeted run.</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btn-refresh-dashboard">↻ Refresh</button>
+            </div>
+            <div class="stepper-grid" id="stage-stepper"></div>
+          </div>
+
+          <!-- Preflight Diagnostics Drawer -->
+          <div class="card mt-16 hidden" id="preflight-panel">
+            <div class="card-header">
+              <div>
+                <h2>Environment &amp; Tool Preflight Diagnostics</h2>
+                <p class="muted" id="preflight-summary">Checking scientific binaries and Python packages...</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btn-close-preflight">✕ Close</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Tool / Package</th><th>Level</th><th>Status</th><th>Detected Version / Path</th><th>Install Guidance</th></tr>
+                </thead>
+                <tbody id="preflight-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Recent Projects Grid -->
+          <div class="card mt-16">
+            <div class="card-header">
+              <div>
+                <h2>Recent Projects (Workspace &amp; External Drives)</h2>
+                <p class="muted" id="runs-root-label">Scanning workspace runs/ &amp; recent external projects...</p>
+              </div>
+            </div>
+            <div class="projects-grid" id="projects-grid"></div>
+          </div>
+        </section>
+
+        <!-- ============================================================ -->
+        <!-- VIEW 2: PIPELINE STUDIO -->
+        <!-- ============================================================ -->
+        <section class="view" id="view-pipeline">
+          <!-- Dismissible 3-Step Quick-Start Banner -->
+          <div class="quickstart-banner" id="quickstart-banner">
+            <div class="qs-steps">
+              <span class="qs-badge">QUICK START</span>
+              <span><strong>Step 1:</strong> Enter PDB ID &amp; click <em>Fetch &amp; Inspect</em></span>
+              <span class="qs-arrow">→</span>
+              <span><strong>Step 2:</strong> Pick Preset &amp; verify Stage 2 catalog</span>
+              <span class="qs-arrow">→</span>
+              <span><strong>Step 3:</strong> Click <em>Run Stage 1 Only</em> (recommended) or <em>Run Full Pipeline</em></span>
+            </div>
+            <button class="icon-btn" id="btn-dismiss-qs" title="Dismiss quick-start guide">✕</button>
+          </div>
+
+          <!-- Prominent Dismissible Error Banner -->
+          <div class="error-banner hidden" id="pipeline-error-banner" role="alert">
+            <div>
+              <strong>⚠ Action Required / Execution Error:</strong>
+              <span id="pipeline-error-text"></span>
+            </div>
+            <button class="icon-btn" id="btn-dismiss-error" title="Dismiss error">✕</button>
+          </div>
+
+          <!-- Sticky Pre-Run Readiness Checklist + Primary Run Action Bar -->
+          <div class="sticky-run-bar card" id="pipeline-sticky-bar">
+            <div class="readiness-row" id="readiness-row">
+              <button class="ready-pill pill-muted" id="ready-pdb" title="Click to jump to Stage 1 Target Prep">Target PDB: —</button>
+              <button class="ready-pill pill-muted" id="ready-smi" title="Click to jump to Stage 2 Building Blocks">Building Blocks: —</button>
+              <button class="ready-pill pill-muted" id="ready-preset" title="Click to review global presets">Preset: Balanced Standard</button>
+              <button class="ready-pill pill-muted" id="ready-disk" title="Available workspace disk space">Disk: —</button>
+              <button class="ready-pill pill-ok hidden" id="ready-ckpt" title="Saved Stage 3 GFlowNet checkpoint — click to inspect Stage 3">✓ Stage 3 Checkpoint</button>
+            </div>
+            <div class="run-actions-row">
+              <div class="btn-row">
+                <button class="btn btn-primary" id="btn-run-full">▶ Run Full Pipeline (Stages 1 → 5)</button>
+                <button class="btn btn-secondary" id="btn-run-active-stage">▶ Run Stage 1 Only</button>
+                <button class="btn btn-accent" id="btn-run-resume" disabled title="Complete at least one stage before resuming">↻ Resume from Next Pending Stage</button>
+                <button class="btn btn-danger" id="btn-cancel-run" disabled>■ Stop Run</button>
+              </div>
+              <div class="btn-row">
+                <span class="status-pill pill-warn hidden" id="unsaved-badge">Unsaved</span>
+                <button class="btn btn-ghost btn-sm" id="btn-save-config">💾 Save Config</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h2>Global Hardware, Protonation &amp; Preset Controls</h2>
+                <p class="muted">Apply a curated preset or fine-tune any stage parameter below — Run buttons auto-save automatically.</p>
+              </div>
+              <div class="preset-pills">
+                <button class="pill-btn" data-preset="smoke_test">Quick Smoke Test</button>
+                <button class="pill-btn" data-preset="standard">Balanced Standard</button>
+                <button class="pill-btn" data-preset="thorough">Publication Thorough</button>
+              </div>
+            </div>
+            <div class="form-grid-6">
+              <div class="field">
+                <label>CPU Workers <span class="hint-tip" title="Parallel CPU processes for RDKit, Meeko, PoseBusters, and clustering (kept conservative on <=16 GB RAM hosts).">?</span></label>
+                <input type="number" id="cfg-num_workers" min="1" max="64" />
+              </div>
+              <div class="field">
+                <label>Stage 3 GPU MB <span class="hint-tip" title="Uni-Dock --max_gpu_memory while sharing VRAM with PyTorch GFlowNet.">?</span></label>
+                <input type="number" id="cfg-max_gpu_memory_mb" min="512" step="256" />
+              </div>
+              <div class="field">
+                <label>Stage 1/5 GPU MB <span class="hint-tip" title="Uni-Dock --max_gpu_memory when GPU is dedicated to docking.">?</span></label>
+                <input type="number" id="cfg-standalone_gpu_memory_mb" min="512" step="256" />
+              </div>
+              <div class="field">
+                <label>Random Seed</label>
+                <input type="number" id="cfg-seed" min="0" />
+              </div>
+              <div class="field">
+                <label>Ligand pH</label>
+                <input type="number" id="cfg-ligand_ph" step="0.1" min="0" max="14" />
+              </div>
+              <div class="field checkbox-field">
+                <label><input type="checkbox" id="cfg-protonate_ligands" /> Protonate Ligands at pH</label>
+              </div>
+            </div>
+
+            <!-- Multi-Engine Docking Selector -->
+            <div class="docking-engine-panel mt-12" id="docking-engine-section">
+              <div class="docking-engine-head">
+                <div>
+                  <h4>Primary Docking Engine (Stage 1 Validation · Stage 3 GFlowNet Oracle · Stage 5 Canonical Pose)</h4>
+                  <p class="muted small">Choose your primary scoring engine below; Stage 3 reward window auto-adjusts to each engine's native score scale.</p>
+                </div>
+                <select id="cfg-primary_engine" class="engine-select">
+                  <option value="unidock_vina">Uni-Dock GPU (Vina — kcal/mol) [Default]</option>
+                  <option value="unidock_vinardo">Uni-Dock GPU (Vinardo — kcal/mol)</option>
+                  <option value="unidock_ad4">Uni-Dock GPU (AutoDock4 / AutoGrid4 — kcal/mol)</option>
+                  <option value="plants_chemplp">PLANTS (CHEMPLP — CPU parallel)</option>
+                  <option value="openeye_fred">OpenEye FRED (Chemgauss4 + Spruce/OMEGA — CPU)</option>
+                </select>
+              </div>
+              <div class="engine-status-strip mt-8" id="docking-engine-pills"></div>
+
+              <!-- PLANTS Engine Options -->
+              <div class="engine-extra-opts hidden mt-8" id="dock-plants-opts">
+                <div class="form-grid-4">
+                  <div class="field">
+                    <label>PLANTS Scoring Function</label>
+                    <select id="dock-plants_scoring">
+                      <option value="chemplp">chemplp (Recommended)</option>
+                      <option value="plp">plp</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>PLANTS Stage 3 Search Speed</label>
+                    <select id="dock-plants_stage3_speed">
+                      <option value="speed4">speed4 (Fastest — Stage 3)</option>
+                      <option value="speed2">speed2 (Balanced)</option>
+                      <option value="speed1">speed1 (Exhaustive)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>PLANTS Stage 1/5 Search Speed</label>
+                    <select id="dock-plants_stage5_speed">
+                      <option value="speed1">speed1 (Exhaustive — Recommended)</option>
+                      <option value="speed2">speed2 (Balanced)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>PLANTS Binary Override (Optional)</label>
+                    <input type="text" id="dock-plants_binary" placeholder="Auto-detected" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- OpenEye FRED Engine Options -->
+              <div class="engine-extra-opts hidden mt-8" id="dock-fred-opts">
+                <div class="form-grid-4">
+                  <div class="field">
+                    <label>FRED Stage 3 Resolution</label>
+                    <select id="dock-fred_stage3_resolution">
+                      <option value="Standard">Standard (Fast — Stage 3)</option>
+                      <option value="High">High</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>FRED Stage 1/5 Resolution</label>
+                    <select id="dock-fred_stage5_resolution">
+                      <option value="High">High (Publication — Recommended)</option>
+                      <option value="Standard">Standard</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>OMEGA Max Confs (Stage 3 / 5)</label>
+                    <div class="inline-pair">
+                      <input type="number" id="dock-fred_stage3_max_confs" min="10" max="500" value="50" />
+                      <input type="number" id="dock-fred_stage5_max_confs" min="20" max="1000" value="200" />
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label>Prebuilt .oedu Receptor (Optional)</label>
+                    <div class="inline-input">
+                      <input type="text" id="dock-openeye_oedu_path" placeholder="Auto-built via Spruce" />
+                      <button class="btn btn-secondary btn-xs" id="btn-browse-oedu" type="button">📁</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Stage Config Tabs -->
+          <div class="card mt-16">
+            <div class="tab-bar" id="stage-tabs">
+              <button class="tab-btn active" data-stage-tab="1">Stage 1 · Target Prep</button>
+              <button class="tab-btn" data-stage-tab="2">Stage 2 · Synthesis Env</button>
+              <button class="tab-btn" data-stage-tab="3">Stage 3 · GFlowNet + Oracle</button>
+              <button class="tab-btn" data-stage-tab="4">Stage 4 · Filter, ADMET &amp; Routes</button>
+              <button class="tab-btn" data-stage-tab="5">Stage 5 · Re-Dock &amp; QC</button>
+            </div>
+
+            <!-- STAGE 1 TAB -->
+            <div class="stage-pane active" id="stage-pane-1">
+              <div class="inspector-bar">
+                <div class="field">
+                  <label>4-Char RCSB PDB ID <span class="hint-tip" title="Downloads structure from RCSB, inspects chains, co-crystal ligands, metals, and pocket waters.">?</span></label>
+                  <div class="inline-input">
+                    <input type="text" id="s1-pdb_id" maxlength="4" placeholder="1KE6" />
+                    <button class="btn btn-accent btn-sm" id="btn-inspect-pdb">🔍 Fetch &amp; Inspect PDB</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Receptor pH (PDBFixer)</label>
+                  <input type="number" id="s1-ph" step="0.1" min="0" max="14" />
+                </div>
+                <div class="field">
+                  <label>Box Padding (Å)</label>
+                  <input type="number" id="s1-box_padding" step="0.5" min="0" />
+                </div>
+                <div class="field">
+                  <label>Box Min / Max (Å)</label>
+                  <div class="inline-pair">
+                    <input type="number" id="s1-box_min_size" step="1" />
+                    <input type="number" id="s1-box_max_size" step="1" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Redock Search Mode</label>
+                  <select id="s1-redock_search_mode">
+                    <option value="fast">fast</option>
+                    <option value="balance">balance</option>
+                    <option value="detail">detail (Recommended)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Redock Modes</label>
+                  <input type="number" id="s1-redock_num_modes" min="1" max="20" />
+                </div>
+              </div>
+
+              <!-- Dynamic PDB Inspection Results -->
+              <div class="pdb-inspector-results hidden" id="pdb-inspector-results">
+                <div class="pdb-meta-banner" id="pdb-meta-banner"></div>
+                <div class="form-grid-3 mt-12">
+                  <div class="subcard">
+                    <h4>Polymer Chains</h4>
+                    <div id="pdb-chains-list" class="check-list"></div>
+                  </div>
+                  <div class="subcard">
+                    <h4>Reference Co-Crystal Ligand</h4>
+                    <div id="pdb-ligands-list" class="check-list"></div>
+                  </div>
+                  <div class="subcard">
+                    <h4>Metals / Cofactors &amp; Pocket Waters</h4>
+                    <div id="pdb-extras-list" class="check-list"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- STAGE 2 TAB -->
+            <div class="stage-pane" id="stage-pane-2">
+              <div class="form-grid-3">
+                <div class="field span-2">
+                  <label>
+                    Building-Block Catalog (.smi)
+                    <span class="hint-tip" title="SMILES + ID tab/space-separated building block library (e.g., example_5k.smi or Enamine catalog).">?</span>
+                    <span class="status-pill pill-muted" id="smi-catalog-badge">Unverified</span>
+                  </label>
+                  <div class="inline-input">
+                    <input type="text" id="s2-block_smi_path" />
+                    <button class="btn btn-secondary btn-sm" id="btn-browse-smi" type="button" title="Browse for .smi building-block library">📁 Browse…</button>
+                    <button class="btn btn-accent btn-sm" id="btn-verify-smi" type="button">✓ Verify .smi File</button>
+                  </div>
+                  <div class="muted small mt-4" id="smi-verify-status">Click Verify .smi File to check block count &amp; RDKit SMILES validity.</div>
+                </div>
+                <div class="field">
+                  <label>Reaction Template Set</label>
+                  <select id="s2-template_set">
+                    <option value="explore">explore (26 bi + 4 uni, compatibility rules — Recommended)</option>
+                    <option value="explore-expanded">explore-expanded (unconstrained)</option>
+                    <option value="cgflow">cgflow (38 bimolecular templates)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Min / Max Reaction Steps</label>
+                  <div class="inline-pair">
+                    <input type="number" id="s2-min_reactions" min="1" max="5" />
+                    <input type="number" id="s2-max_reactions" min="1" max="5" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Min / Max Synthons</label>
+                  <div class="inline-pair">
+                    <input type="number" id="s2-min_synthons" min="1" max="6" />
+                    <input type="number" id="s2-max_synthons" min="1" max="6" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Synthon Max Heavy Atoms</label>
+                  <input type="number" id="s2-synthon_max_atoms" min="5" max="80" />
+                </div>
+              </div>
+            </div>
+
+            <!-- STAGE 3 TAB -->
+            <div class="stage-pane" id="stage-pane-3">
+              <div class="form-grid-4">
+                <div class="field">
+                  <label>Training Steps <span class="hint-tip" title="20 = Smoke Test, 1000–2000 = Standard campaign, 2500+ = Thorough publication run.">?</span></label>
+                  <input type="number" id="s3-num_steps" min="1" />
+                </div>
+                <div class="field">
+                  <label>Batch / Replay Size</label>
+                  <div class="inline-pair">
+                    <input type="number" id="s3-batch_size" min="1" />
+                    <input type="number" id="s3-num_replay" min="0" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label>In-Loop Uni-Dock Mode</label>
+                  <select id="s3-search_mode">
+                    <option value="fast">fast (high throughput)</option>
+                    <option value="balance">balance (higher pose fidelity)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Post-Training Samples</label>
+                  <input type="number" id="s3-num_samples" min="10" />
+                </div>
+                <div class="field">
+                  <label id="s3-reward-window-label">Docking Window (min → max kcal/mol)</label>
+                  <div class="inline-pair">
+                    <input type="number" id="s3-vina_min_kcal" step="0.5" />
+                    <input type="number" id="s3-vina_max_kcal" step="0.5" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Docking / QED Weights</label>
+                  <div class="inline-pair">
+                    <input type="number" id="s3-docking_weight" step="0.05" min="0" />
+                    <input type="number" id="s3-qed_weight" step="0.05" min="0" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label>MOO Scalarization / Beta</label>
+                  <div class="inline-pair">
+                    <select id="s3-moo_scalarization">
+                      <option value="mul">mul</option>
+                      <option value="sum">sum</option>
+                    </select>
+                    <input type="text" id="s3-beta" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Max Heavy Atoms</label>
+                  <input type="number" id="s3-max_heavy_atoms" min="10" max="80" />
+                </div>
+                <div class="field">
+                  <label>Checkpoint Every (Steps) <span class="hint-tip" title="How often Stage 3 saves latest.ckpt + step_XXXXXX.ckpt for pause/resume (default: 100 steps).">?</span></label>
+                  <input type="number" id="s3-checkpoint_every" min="1" />
+                </div>
+                <div class="field checkbox-field">
+                  <label><input type="checkbox" id="s3-resume_from_checkpoint" checked /> Auto-Resume from Saved Checkpoint</label>
+                </div>
+              </div>
+
+              <!-- Stage 3 Saved Checkpoint Recovery Banner -->
+              <div class="s3-ckpt-banner hidden mt-12" id="s3-checkpoint-banner">
+                <div>
+                  <div class="s3-ckpt-title" id="s3-ckpt-title">Saved Stage 3 Checkpoint</div>
+                  <div class="muted small" id="s3-ckpt-detail">—</div>
+                </div>
+                <div class="btn-row">
+                  <button class="btn btn-accent btn-sm" id="btn-finish-from-ckpt" type="button" title="Skip remaining training steps, run EMA sampling from latest.ckpt, and continue through Stages 4 and 5">
+                    ⚡ Finish from Checkpoint (Sample → Stage 4–5)
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- STAGE 4 TAB -->
+            <div class="stage-pane" id="stage-pane-4">
+              <div class="form-grid-4">
+                <div class="field">
+                  <label>Min QED / Min LE</label>
+                  <div class="inline-pair">
+                    <input type="number" id="s4-min_qed" step="0.05" min="0" max="1" />
+                    <input type="number" id="s4-min_ligand_efficiency" step="0.05" min="0" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Max Lipinski Violations</label>
+                  <input type="number" id="s4-max_lipinski_violations" min="0" max="4" />
+                </div>
+                <div class="field">
+                  <label>Butina Cluster Cutoff</label>
+                  <input type="number" id="s4-cluster_tanimoto_cutoff" step="0.05" min="0.1" max="1" />
+                </div>
+                <div class="field">
+                  <label>Top N Diverse Candidates</label>
+                  <input type="number" id="s4-top_n_candidates" min="1" max="500" />
+                </div>
+                <div class="field">
+                  <label>Max Known Tanimoto / Mode</label>
+                  <div class="inline-pair">
+                    <input type="number" id="s4-max_known_tanimoto" step="0.05" min="0.1" max="1" />
+                    <select id="s4-novelty_mode">
+                      <option value="filter">filter</option>
+                      <option value="flag">flag</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field checkbox-row span-3">
+                  <label><input type="checkbox" id="s4-use_pains" /> PAINS</label>
+                  <label><input type="checkbox" id="s4-use_brenk" /> Brenk</label>
+                  <label><input type="checkbox" id="s4-use_nih" /> NIH</label>
+                  <label><input type="checkbox" id="s4-apply_veber" /> Veber</label>
+                  <label><input type="checkbox" id="s4-run_aizynthfinder" /> AiZynthFinder Cross-Check</label>
+                </div>
+              </div>
+
+              <!-- ChEMBL Novelty Reference Card -->
+              <div class="chembl-card mt-12">
+                <div class="chembl-card-head">
+                  <div>
+                    <h4>ChEMBL Novelty Reference</h4>
+                    <p class="muted small">Auto-Detect merges RCSB + PDBe SIFTS UniProt mappings and selects the human ChEMBL target with the most actives. Override manually for chimeric constructs (e.g., 5IJ7 EZH2), orthologs, or multi-subunit complexes.</p>
+                  </div>
+                  <button class="btn btn-primary btn-sm" id="btn-verify-chembl" type="button">✓ Verify ChEMBL Target</button>
+                </div>
+                <div class="form-grid-4 mt-8">
+                  <div class="field span-2">
+                    <label>Novelty Source Mode</label>
+                    <select id="s4-novelty_source_mode">
+                      <option value="auto">Auto-Detect (Smart — prefers human target with most actives)</option>
+                      <option value="uniprot">Manual UniProt ID</option>
+                      <option value="chembl">Manual ChEMBL Target ID(s)</option>
+                      <option value="local_file">Local Known Actives File (.smi / .sdf)</option>
+                      <option value="skip">Skip Novelty Check</option>
+                    </select>
+                  </div>
+                  <div class="field" id="s4-pchembl-wrap">
+                    <label>Min pChEMBL Cutoff</label>
+                    <input type="number" id="s4-chembl_min_pchembl" step="0.5" min="4.0" max="10.0" value="6.0" />
+                  </div>
+                  <div class="field checkbox-row" id="s4-complex-wrap">
+                    <label title="Also include ChEMBL PROTEIN COMPLEX targets containing this UniProt accession (e.g., PRC2/EZH2).">
+                      <input type="checkbox" id="s4-novelty_include_complexes" /> Include Protein Complexes (e.g., PRC2)
+                    </label>
+                  </div>
+                  <div class="field span-2 hidden" id="s4-uniprot-wrap">
+                    <label>Manual UniProt Accession</label>
+                    <input type="text" id="s4-novelty_uniprot_id" placeholder="e.g., Q15910" />
+                  </div>
+                  <div class="field span-2 hidden" id="s4-chembl-wrap">
+                    <label>Manual ChEMBL Target ID(s)</label>
+                    <input type="text" id="s4-novelty_chembl_ids" placeholder="e.g., CHEMBL2189110 or CHEMBL2189110,CHEMBL6066550" />
+                  </div>
+                  <div class="field span-2 hidden" id="s4-local-wrap">
+                    <label>Local Known Actives Path (.smi / .sdf)</label>
+                    <div class="inline-input">
+                      <input type="text" id="s4-known_actives_path" placeholder="/path/to/known_actives.smi" />
+                      <button class="btn btn-secondary btn-sm" id="btn-browse-actives" type="button" title="Browse for local known actives file">📁 Browse…</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="chembl-verify-status hidden mt-8" id="chembl-verify-status"></div>
+              </div>
+
+              <!-- External ADMET Helper -->
+              <div class="admet-helper mt-12">
+                <div>
+                  <h4>External ADMET Consensus Helper (ADMETlab 3.0 / SwissADME)</h4>
+                  <p class="muted">Download Stage 4 SMILES batches, run external screening, and drop the returned CSV below to auto-merge toxicity cutoffs.</p>
+                  <div class="btn-row mt-8">
+                    <button class="btn btn-ghost btn-sm" id="btn-dl-admet-smi">⬇ admetlab3_upload.smi</button>
+                    <button class="btn btn-ghost btn-sm" id="btn-dl-swiss-smi">⬇ swissadme_upload.smi</button>
+                  </div>
+                </div>
+                <div class="dropzone" id="admet-dropzone">
+                  <input type="file" id="admet-file-input" accept=".csv" hidden />
+                  <span>Drop ADMETlab / SwissADME `.csv` here or <strong>click to upload</strong></span>
+                  <div class="muted small" id="admet-uploaded-label">No external CSV linked</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- STAGE 5 TAB -->
+            <div class="stage-pane" id="stage-pane-5">
+              <div class="form-grid-4">
+                <div class="field">
+                  <label>Re-Docking Search Mode</label>
+                  <select id="s5-redock_search_mode">
+                    <option value="detail">detail (Publication — Recommended)</option>
+                    <option value="balance">balance (Faster)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Docked Modes to Save (1–20)</label>
+                  <input type="number" id="s5-redock_num_modes" min="1" max="20" />
+                </div>
+                <div class="field">
+                  <label>Interaction Profiler Backend</label>
+                  <select id="s5-interaction_backend">
+                    <option value="auto">auto (PLIP → ProLIF → RDKit)</option>
+                    <option value="plip">plip</option>
+                    <option value="prolif">prolif</option>
+                    <option value="rdkit">rdkit</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Top Leads to Nominate</label>
+                  <input type="number" id="s5-num_top_leads" min="1" max="20" />
+                </div>
+                <div class="field">
+                  <label>Gnina CNN Mode</label>
+                  <select id="s5-gnina_mode">
+                    <option value="score_only">score_only (preserves Vina pose)</option>
+                    <option value="minimize">minimize (local refinement)</option>
+                  </select>
+                </div>
+                <div class="field checkbox-row span-3">
+                  <label><input type="checkbox" id="s5-run_vinardo" /> Run Vinardo Orthogonal Docking</label>
+                  <label><input type="checkbox" id="s5-run_gnina" /> Run GNINA CNN Rescoring</label>
+                  <label><input type="checkbox" id="s5-run_posebusters" /> Run PoseBusters QC</label>
+                  <label><input type="checkbox" id="s5-filter_posebusters_fail" /> Exclude PoseBusters Failures</label>
+                </div>
+              </div>
+
+              <!-- Multi-Engine Stage 5 Consensus Picker -->
+              <div class="consensus-engines-card mt-12">
+                <div>
+                  <h4>Stage 5 Consensus Re-Docking Engines</h4>
+                  <p class="muted small">Select 1 or more docking engines to run in Stage 5. Primary engine poses are always canonical for PoseBusters, GNINA, and PLIP/ProLIF; additional engines contribute to consensus rank and PoseRMSD.</p>
+                </div>
+                <div class="consensus-engine-grid mt-8" id="s5-consensus-engines-grid">
+                  <label class="engine-chk-chip"><input type="checkbox" name="s5-consensus-eng" value="unidock_vina" id="s5-eng-unidock_vina" checked /> <span>Uni-Dock Vina</span> <em class="eng-avail-tag" data-avail-for="unidock_vina">…</em></label>
+                  <label class="engine-chk-chip"><input type="checkbox" name="s5-consensus-eng" value="unidock_vinardo" id="s5-eng-unidock_vinardo" checked /> <span>Uni-Dock Vinardo</span> <em class="eng-avail-tag" data-avail-for="unidock_vinardo">…</em></label>
+                  <label class="engine-chk-chip"><input type="checkbox" name="s5-consensus-eng" value="unidock_ad4" id="s5-eng-unidock_ad4" /> <span>Uni-Dock AD4</span> <em class="eng-avail-tag" data-avail-for="unidock_ad4">…</em></label>
+                  <label class="engine-chk-chip"><input type="checkbox" name="s5-consensus-eng" value="plants_chemplp" id="s5-eng-plants_chemplp" /> <span>PLANTS (CHEMPLP)</span> <em class="eng-avail-tag" data-avail-for="plants_chemplp">…</em></label>
+                  <label class="engine-chk-chip"><input type="checkbox" name="s5-consensus-eng" value="openeye_fred" id="s5-eng-openeye_fred" /> <span>OpenEye FRED</span> <em class="eng-avail-tag" data-avail-for="openeye_fred">…</em></label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Live Execution Console & Convergence Monitor -->
+          <div class="grid-console mt-16">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Live Execution Console</h2>
+                  <p class="muted" id="console-status-line">Ready to run pipeline stages.</p>
+                </div>
+                <div class="btn-row">
+                  <label class="toggle-chip small"><input type="checkbox" id="chk-log-autoscroll" checked /> Auto-scroll</label>
+                  <button class="btn btn-ghost btn-xs" id="btn-clear-log">Clear</button>
+                </div>
+              </div>
+              <pre class="log-terminal" id="log-terminal">Waiting for project log stream...</pre>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Live Stage 3 Convergence</h2>
+                  <p class="muted">Updates in real time during GFlowNet training.</p>
+                </div>
+              </div>
+              <div class="mini-chart-box" id="live-convergence-chart">
+                <div class="empty-state">No training metrics yet. Run Stage 3 to see live Vina &amp; QED curves.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================================================ -->
+        <!-- VIEW 3: 3D POSE STUDIO (STAR FEATURE) -->
+        <!-- ============================================================ -->
+        <section class="view" id="view-pose3d">
+          <div class="pose-studio-layout">
+            <!-- Left Hit Selector -->
+            <div class="pose-list-panel card">
+              <div class="pose-panel-head">
+                <h3>Ranked Hits &amp; Ref</h3>
+                <span class="muted small">Check boxes to overlay</span>
+              </div>
+              <div class="pose-hit-list" id="pose-hit-list">
+                <div class="empty-state">Load a project with Stage 5 results to inspect 3D poses.</div>
+              </div>
+            </div>
+
+            <!-- Center 3Dmol Viewport -->
+            <div class="pose-viewport-wrap card">
+              <!-- Floating Top Pose Mode Bar -->
+              <div class="pose-toolbar-top">
+                <div class="engine-switch" id="pose-engine-switch" role="group" aria-label="Scoring engine">
+                  <button class="seg-btn active" data-engine="unidock_vina">Vina</button>
+                  <button class="seg-btn" data-engine="unidock_vinardo">Vinardo</button>
+                </div>
+                <div class="engine-switch" role="group" aria-label="Viewport mode">
+                  <button class="view-mode-btn active" data-pose-view="3d">3D View</button>
+                  <button class="view-mode-btn" data-pose-view="2d">2D Interactions</button>
+                  <button class="view-mode-btn" data-pose-view="split">Split 3D + 2D</button>
+                </div>
+                <div class="mode-stepper">
+                  <button class="icon-btn" id="btn-mode-prev" title="Previous pose (←)">◀</button>
+                  <div class="mode-pills" id="mode-pills"></div>
+                  <button class="icon-btn" id="btn-mode-next" title="Next pose (→)">▶</button>
+                </div>
+                <div class="active-mode-readout" id="active-mode-readout">Mode 1</div>
+              </div>
+
+              <!-- 3D / 2D Split Viewport Stage -->
+              <div class="pose-stage-container mode-3d" id="pose-stage-container">
+                <div class="pose-pane-3d" id="pose-pane-3d">
+                  <div id="mol3d-viewer" class="mol3d-canvas"></div>
+                  <!-- Legend Overlay -->
+                  <div class="viewer-legend">
+                    <span><i class="dot dot-ref"></i> Ref</span>
+                    <span><i class="dot dot-hit"></i> Hit</span>
+                    <span><i class="dot dot-shared"></i> Shared Res</span>
+                    <span><i class="dot dot-unique"></i> Hit Res</span>
+                    <span><i class="dot dot-hbond"></i> H-Bond</span>
+                    <span><i class="dot dot-salt"></i> Salt</span>
+                    <span><i class="dot dot-pi"></i> Pi</span>
+                    <span><i class="dot dot-xb"></i> Halogen</span>
+                  </div>
+                </div>
+                <div class="pose-pane-2d hidden" id="pose-pane-2d">
+                  <div class="pane-2d-bar">
+                    <span class="pane-2d-title" id="pane-2d-title">2D Protein–Ligand Interaction Diagram</span>
+                    <div class="btn-row">
+                      <button class="btn btn-ghost btn-xs" id="btn-dl-2d-svg">⬇ SVG</button>
+                      <button class="btn btn-primary btn-xs" id="btn-dl-2d-png">⬇ 600 DPI PNG</button>
+                    </div>
+                  </div>
+                  <div class="pane-2d-canvas" id="pane-2d-canvas">
+                    <div class="empty-state">Select a hit to display its native 2D interaction diagram.</div>
+                  </div>
+                  <div class="pane-2d-spinner hidden" id="pane-2d-spinner">
+                    <div class="spinner-ring"></div>
+                    <span id="pane-2d-spinner-text">Rendering 2D interaction map…</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Floating Bottom Style Controls -->
+              <div class="pose-toolbar-bottom">
+                <div class="control-group">
+                  <select id="sel-rec-style" title="Receptor representation">
+                    <option value="cartoon_surface">Cartoon + Surface</option>
+                    <option value="cartoon">Cartoon Only</option>
+                    <option value="surface">Surface Only</option>
+                    <option value="hidden">Hide Receptor</option>
+                  </select>
+                  <label class="toggle-chip"><input type="checkbox" id="chk-polar-lines" checked /> Polar Contacts</label>
+                  <label class="toggle-chip"><input type="checkbox" id="chk-hydro-lines" /> Hydrophobic Lines</label>
+                  <label class="toggle-chip"><input type="checkbox" id="chk-pocket-sticks" checked /> 5Å Pocket</label>
+                  <label class="toggle-chip"><input type="checkbox" id="chk-pocket-labels" checked /> Labels</label>
+                  <label class="toggle-chip"><input type="checkbox" id="chk-show-ref" checked /> Crystal Ref</label>
+                  <label class="toggle-chip"><input type="checkbox" id="chk-show-box" /> Grid Box</label>
+                </div>
+                <div class="control-group">
+                  <button class="btn btn-ghost btn-xs" id="btn-zoom-pocket">⌖ Pocket</button>
+                  <button class="btn btn-ghost btn-xs" id="btn-reset-cam">↺ Reset</button>
+                  <button class="btn btn-ghost btn-xs" id="btn-spin-toggle">⟳ Spin</button>
+                  <button class="btn btn-ghost btn-xs" id="btn-bg-toggle">☀ White BG</button>
+                  <button class="btn btn-primary btn-xs" id="btn-snapshot-png">📷 PNG</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Hit & Pose Inspector -->
+            <div class="pose-inspector-panel card">
+              <div class="inspector-scroll" id="pose-inspector-content">
+                <div class="empty-state">Select a molecule on the left to inspect scores, PoseBusters QC, pocket contacts, and synthesis route.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================================================ -->
+        <!-- VIEW 4: RESULTS & ANALYTICS -->
+        <!-- ============================================================ -->
+        <section class="view" id="view-results">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Stage 5 Consensus Re-Docking Leaderboard</h2>
+                <p class="muted">Click any column header to sort; click any row to jump directly into the 3D Pose Studio.</p>
+              </div>
+              <input type="search" id="leaderboard-search" class="search-input" placeholder="Filter by ID or SMILES..." />
+            </div>
+            <div class="table-wrap">
+              <table class="data-table sortable-table" id="leaderboard-table">
+                <thead>
+                  <tr>
+                    <th data-sort="consensus_rank">Rank</th>
+                    <th data-sort="mol_id">Molecule ID</th>
+                    <th data-sort="vina_kcal">Vina</th>
+                    <th data-sort="delta_vina_vs_ref">ΔRef</th>
+                    <th data-sort="vina_le">LE</th>
+                    <th data-sort="vinardo_kcal">Vinardo</th>
+                    <th data-sort="vina_vinardo_rmsd_A">PoseRMSD</th>
+                    <th data-sort="gnina_cnn_score">CNNscore</th>
+                    <th data-sort="gnina_cnn_affinity">CNNaff</th>
+                    <th data-sort="posebusters_pass">PoseBusters</th>
+                    <th data-sort="qed">QED</th>
+                    <th data-sort="max_tanimoto_known">MaxSim</th>
+                    <th data-sort="aizynth_solved">AiZynth</th>
+                    <th data-sort="route_steps">Steps</th>
+                  </tr>
+                </thead>
+                <tbody id="leaderboard-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="grid-2 mt-16">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Stage 4 Funnel Attrition</h2>
+                  <p class="muted">Exact survival counts across sanitization, drug-likeness, clustering, and novelty filters.</p>
+                </div>
+              </div>
+              <div id="funnel-chart" class="funnel-chart"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Stage 3 Convergence Curves (300 DPI)</h2>
+                  <p class="muted">GFlowNet docking score, QED, reward, and diverse mode exploration.</p>
+                </div>
+              </div>
+              <div class="img-preview-box" id="convergence-img-box">
+                <div class="empty-state">No convergence_curves.png found.</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card mt-16">
+            <div class="card-header">
+              <div>
+                <h2>Publication Figure Gallery (Fig 1–Fig 8)</h2>
+                <p class="muted">Click any figure to open full-screen zoom preview, or export vector SVG / PDF / 300–600 DPI PNG.</p>
+              </div>
+              <div class="btn-row">
+                <button class="btn btn-secondary btn-sm" id="btn-results-gen-figs">🎨 Generate / Refresh Figures</button>
+                <button class="btn btn-primary btn-sm" id="btn-results-dl-zip">📦 Download All (ZIP)</button>
+              </div>
+            </div>
+            <div class="figure-gallery" id="figure-gallery">
+              <div class="empty-state">No publication figures generated yet. Click "Generate / Refresh Figures" above.</div>
+            </div>
+          </div>
+
+          <div class="card mt-16">
+            <div class="card-header">
+              <div>
+                <h2>2D Synthesis Route Gallery</h2>
+                <p class="muted">Verified RxnFlow synthesis pathways for Stage 5 candidates.</p>
+              </div>
+            </div>
+            <div class="route-gallery" id="route-gallery"></div>
+          </div>
+        </section>
+
+        <!-- ============================================================ -->
+        <!-- VIEW 5: REPORTS & EXPORT -->
+        <!-- ============================================================ -->
+        <section class="view" id="view-reports">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Publication Word Report (.docx) &amp; BibTeX</h2>
+                  <p class="muted">Generates a manuscript-formatted Word document with auto-populated Materials &amp; Methods, embedded 300 DPI figures, styled tables, and dynamic numbered references.</p>
+                </div>
+              </div>
+              <div class="form-stack">
+                <div class="field">
+                  <label for="rep-title">Manuscript / Report Title (optional)</label>
+                  <input type="text" id="rep-title" placeholder="Synthesis-Aware De Novo Drug Design Report — PDB 1KE6" />
+                </div>
+                <div class="field">
+                  <label for="rep-author">Author(s) (optional)</label>
+                  <input type="text" id="rep-author" placeholder="Dr. Jane Doe, Computational Chemistry Lab" />
+                </div>
+                <div class="field">
+                  <label for="rep-affiliation">Institution / Affiliation (optional)</label>
+                  <input type="text" id="rep-affiliation" placeholder="Department of Medicinal Chemistry" />
+                </div>
+              </div>
+              <div class="btn-row mt-12">
+                <button class="btn btn-primary" id="btn-gen-docx">📄 Generate Word Report (.docx) &amp; BibTeX</button>
+                <button class="btn btn-secondary" id="btn-gen-figs">🎨 Regenerate All Figures</button>
+                <button class="btn btn-accent" id="btn-dl-figs-zip">📦 Download All Figures (ZIP)</button>
+                <button class="btn btn-ghost" id="btn-render-pymol">📷 Render 3D PyMOL Snapshots</button>
+                <button class="btn btn-ghost" id="btn-open-pymol">🔬 Open Top Leads in PyMOL</button>
+              </div>
+              <div class="report-status-box mt-12" id="docx-status-box">
+                Click generate to build or refresh `final_report.docx` (with embedded Fig 1–Fig 8), `references.bib`, and `figures_bundle.zip`.
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Project Artifact Downloads</h2>
+                  <p class="muted">Direct exports for manuscripts, reference managers, and downstream MD/DFT.</p>
+                </div>
+              </div>
+              <div class="download-grid" id="download-grid">
+                <button class="dl-card" data-dl="docx"><strong>final_report.docx</strong><span>Complete Word manuscript report</span></button>
+                <button class="dl-card" data-dl="bib"><strong>references.bib</strong><span>BibTeX library for Zotero / LaTeX</span></button>
+                <button class="dl-card" data-dl="md"><strong>final_report.md</strong><span>Structured Markdown report</span></button>
+                <button class="dl-card" data-dl="tex"><strong>funnel_attrition.tex</strong><span>LaTeX booktabs attrition table</span></button>
+                <button class="dl-card" data-dl="consensus_csv"><strong>consensus_docking.csv</strong><span>Stage 5 multi-engine scores &amp; QC</span></button>
+                <button class="dl-card" data-dl="csv"><strong>top_candidates.csv</strong><span>Stage 4 curated hits &amp; routes</span></button>
+                <button class="dl-card" data-dl="config"><strong>run_config.yaml</strong><span>Full reproducibility config</span></button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Full-Screen Figure Lightbox Modal -->
+  <div class="lightbox hidden" id="figure-lightbox" role="dialog" aria-modal="true">
+    <div class="lightbox-card">
+      <div class="lightbox-head">
+        <div>
+          <strong id="lightbox-title">Figure Preview</strong>
+          <div class="muted small" id="lightbox-caption"></div>
+        </div>
+        <div class="btn-row">
+          <a class="btn btn-ghost btn-xs" id="lightbox-dl-png" download>⬇ PNG</a>
+          <a class="btn btn-ghost btn-xs" id="lightbox-dl-svg" download>⬇ SVG</a>
+          <a class="btn btn-ghost btn-xs" id="lightbox-dl-pdf" download>⬇ PDF</a>
+          <button class="icon-btn" id="btn-close-lightbox" title="Close">✕</button>
+        </div>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightbox-img" alt="Zoomed publication figure" />
+      </div>
+    </div>
+  </div>
+
+  <!-- Visual File & Folder Browser Modal -->
+  <div class="lightbox hidden" id="fs-browser-modal" role="dialog" aria-modal="true" aria-labelledby="fs-modal-title">
+    <div class="fs-modal-card">
+      <div class="fs-modal-head">
+        <div>
+          <strong id="fs-modal-title">Browse Files &amp; Folders</strong>
+          <div class="fs-breadcrumbs" id="fs-breadcrumbs"></div>
+        </div>
+        <div class="btn-row">
+          <input type="search" id="fs-filter-input" class="fs-filter-input" placeholder="Filter current folder…" />
+          <button class="icon-btn" id="btn-close-fs" type="button" title="Close">✕</button>
+        </div>
+      </div>
+      <div class="fs-note hidden" id="fs-note"></div>
+      <div class="fs-modal-body">
+        <aside class="fs-sidebar" id="fs-quick-roots"></aside>
+        <div class="fs-list-wrap">
+          <div class="fs-list-header">
+            <span>Name</span>
+            <span class="fs-col-size">Size</span>
+            <span class="fs-col-mod">Modified</span>
+          </div>
+          <div class="fs-entries-list" id="fs-entries-list"></div>
+        </div>
+      </div>
+      <div class="fs-modal-foot">
+        <div class="fs-mkdir-bar hidden" id="fs-mkdir-bar">
+          <input type="text" id="fs-new-folder-name" placeholder="New folder name (e.g., EZH2_5IJ7)" />
+          <button class="btn btn-secondary btn-sm" id="btn-fs-mkdir" type="button">+ New Folder</button>
+        </div>
+        <div class="fs-foot-actions">
+          <div class="fs-selected-preview muted small" id="fs-selected-preview">—</div>
+          <div class="btn-row">
+            <button class="btn btn-ghost btn-sm" id="btn-fs-cancel" type="button">Cancel</button>
+            <button class="btn btn-primary btn-sm" id="btn-fs-confirm" type="button">Select</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- About & How-to-Cite Modal -->
+  <div class="lightbox hidden" id="about-modal" role="dialog" aria-modal="true" aria-labelledby="about-modal-title">
+    <div class="about-modal-card">
+      <div class="lightbox-head">
+        <div>
+          <strong id="about-modal-title">About RxnForge</strong>
+          <div class="muted small" id="about-version-line">Synthesis-Aware De Novo Drug Design Workbench</div>
+        </div>
+        <button class="icon-btn" id="btn-close-about" type="button" title="Close">✕</button>
+      </div>
+      <div class="about-modal-body">
+        <div class="subcard">
+          <h4>Installed Scientific Stack</h4>
+          <div class="about-tools-grid" id="about-tools-grid"></div>
+        </div>
+        <div class="subcard mt-12">
+          <div class="about-cite-head">
+            <h4>Methods / Software Summary</h4>
+            <button class="btn btn-ghost btn-xs" id="btn-copy-summary" type="button">📋 Copy Summary</button>
+          </div>
+          <pre class="about-pre" id="about-summary-text">Loading…</pre>
+        </div>
+        <div class="subcard mt-12">
+          <div class="about-cite-head">
+            <h4>Core BibTeX Citations</h4>
+            <button class="btn btn-primary btn-xs" id="btn-copy-bibtex" type="button">📋 Copy BibTeX</button>
+          </div>
+          <pre class="about-pre about-pre-tall" id="about-bibtex-text">Loading…</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
