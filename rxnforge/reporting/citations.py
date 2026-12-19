@@ -91,6 +91,8 @@ CITATIONS: dict[str, Citation] = {
         title="RxnForge: A Synthesis-Aware, Multi-Engine De Novo Drug Design Workbench",
         venue="Faculty of Pharmacy, Sinai University (v1.0.0)",
         year=2026,
+        publisher="Zenodo",
+        doi="10.5281/zenodo.25418415",
         url="https://github.com/MoazHosnyTaha/RxnForge",
         author_orcid=AUTHOR_ORCID,
     ),
