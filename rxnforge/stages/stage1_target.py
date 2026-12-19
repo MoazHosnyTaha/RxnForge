@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import shutil
 import subprocess
 import warnings
@@ -564,6 +565,27 @@ def find_binding_site_waters(
     return waters
 
 
+_HEAVY_HD_ELEMENTS: frozenset[str] = frozenset(
+    {"HG", "HF", "HO", "HE", "HS", "DY", "DB", "DS"}
+)
+
+
+def _is_hydrogen_atom(atom: Any) -> bool:
+    """Safely detect deposited H/D atoms without stripping HETATM metals (e.g. HG)."""
+    el = (getattr(atom, "element", None) or "").strip().upper()
+    if el:
+        return el in ("H", "D")
+    name = (atom.get_name() or "").strip().upper()
+    stripped = name.lstrip("0123456789")
+    if not stripped:
+        return False
+    parent = atom.get_parent()
+    is_het = bool(parent is not None and getattr(parent, "id", (" ",))[0] != " ")
+    if is_het and stripped[:2] in _HEAVY_HD_ELEMENTS:
+        return False
+    return stripped.startswith(("H", "D"))
+
+
 class _ReceptorSelect(Select):
     """BioPython selector keeping chosen chains, metals, waters, and best altlocs."""
 
@@ -604,6 +626,8 @@ class _ReceptorSelect(Select):
         return 0
 
     def accept_atom(self, atom: Any) -> int:
+        if _is_hydrogen_atom(atom):
+            return 0
         if not atom.is_disordered():
             return 1
         best = _resolve_atom_best_altloc(atom)
@@ -633,6 +657,8 @@ class _SingleLigandSelect(Select):
         )
 
     def accept_atom(self, atom: Any) -> int:
+        if _is_hydrogen_atom(atom):
+            return 0
         if not atom.is_disordered():
             return 1
         best = _resolve_atom_best_altloc(atom)
@@ -648,6 +674,81 @@ def _strip_altloc_column(pdb_path: Path) -> None:
             line = line[:16] + " " + line[17:]
         cleaned.append(line)
     pdb_path.write_text("\n".join(cleaned) + "\n", encoding="utf-8")
+
+
+def _sanitize_clashing_oxt(
+    pdb_path: Path,
+    *,
+    min_ca_oxt_dist: float = 1.95,
+    min_o_oxt_dist: float = 1.85,
+) -> list[tuple[str, str]]:
+    """Remove PDBFixer-placed C-terminal OXT/HXT atoms that clash with CA or O."""
+    lines = pdb_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    ca_coords: dict[tuple[str, str], tuple[float, float, float]] = {}
+    o_coords: dict[tuple[str, str], tuple[float, float, float]] = {}
+    oxt_coords: dict[tuple[str, str], tuple[float, float, float]] = {}
+
+    for line in lines:
+        if not line.startswith("ATOM  ") or len(line) < 54:
+            continue
+        aname = line[12:16].strip().upper()
+        if aname not in ("CA", "O", "OXT"):
+            continue
+        key = (line[21], line[22:27].strip())
+        try:
+            xyz = (float(line[30:38]), float(line[38:46]), float(line[46:54]))
+        except ValueError:
+            continue
+        if aname == "CA":
+            ca_coords[key] = xyz
+        elif aname == "O":
+            o_coords[key] = xyz
+        else:
+            oxt_coords[key] = xyz
+
+    clashing_keys: set[tuple[str, str]] = set()
+    for key, (ox, oy, oz) in oxt_coords.items():
+        if key in ca_coords:
+            cx, cy, cz = ca_coords[key]
+            d_ca = math.sqrt((ox - cx) ** 2 + (oy - cy) ** 2 + (oz - cz) ** 2)
+            if d_ca < min_ca_oxt_dist:
+                clashing_keys.add(key)
+                logger.warning(
+                    "Removing clashing PDBFixer C-terminal OXT on %s:%s "
+                    "(dist(CA,OXT)=%.3f Å < %.2f Å).",
+                    key[0],
+                    key[1],
+                    d_ca,
+                    min_ca_oxt_dist,
+                )
+                continue
+        if key in o_coords:
+            bx, by, bz = o_coords[key]
+            d_o = math.sqrt((ox - bx) ** 2 + (oy - by) ** 2 + (oz - bz) ** 2)
+            if d_o < min_o_oxt_dist:
+                clashing_keys.add(key)
+                logger.warning(
+                    "Removing clashing PDBFixer C-terminal OXT on %s:%s "
+                    "(dist(O,OXT)=%.3f Å < %.2f Å).",
+                    key[0],
+                    key[1],
+                    d_o,
+                    min_o_oxt_dist,
+                )
+
+    if not clashing_keys:
+        return []
+
+    filtered: list[str] = []
+    for line in lines:
+        if line.startswith("ATOM  ") and len(line) >= 27:
+            aname = line[12:16].strip().upper()
+            key = (line[21], line[22:27].strip())
+            if key in clashing_keys and aname in ("OXT", "HXT"):
+                continue
+        filtered.append(line)
+    pdb_path.write_text("\n".join(filtered) + "\n", encoding="utf-8")
+    return sorted(clashing_keys)
 
 
 def prepare_receptor_files(
@@ -705,6 +806,7 @@ def prepare_receptor_files(
             and clean_pdb.is_file()
             and clean_pdb.stat().st_size > 200
         ):
+            _sanitize_clashing_oxt(clean_pdb)
             repaired = True
             backends["repair"] = "pdbfixer"
         else:
@@ -816,6 +918,8 @@ def prepare_receptor_files(
                 "-O",
                 str(receptor_pdbqt),
                 "-xr",
+                "--partialcharge",
+                "gasteiger",
             ],
             capture_output=True,
             text=True,

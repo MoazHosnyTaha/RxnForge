@@ -307,6 +307,7 @@ def _plants_dock_one_worker(args: tuple[Any, ...]) -> dict[str, Any]:
     (
         mol_id,
         smiles,
+        sdf_path_str,
         receptor_mol2_str,
         center,
         radius,
@@ -327,7 +328,18 @@ def _plants_dock_one_worker(args: tuple[Any, ...]) -> dict[str, Any]:
     sdf_out_dir = Path(sdf_out_dir_str)
     spores_bin = Path(spores_bin_str) if spores_bin_str else None
 
-    mol, _ = prepare_ligand_3d_mol(smiles, seed=seed, ph=ph)
+    mol = None
+    if sdf_path_str and Path(sdf_path_str).is_file():
+        suppl = Chem.SDMolSupplier(str(sdf_path_str), removeHs=False)
+        cand = next((m for m in suppl if m is not None), None)
+        if cand is not None and cand.GetNumConformers() > 0:
+            mol = (
+                cand
+                if any(a.GetAtomicNum() == 1 for a in cand.GetAtoms())
+                else Chem.AddHs(cand, addCoords=True)
+            )
+    if mol is None:
+        mol, _ = prepare_ligand_3d_mol(smiles, seed=seed, ph=ph)
     if mol is None:
         return {"mol_id": mol_id, "error": "3d_conformer_failed"}
     mol.SetProp("_Name", mol_id)
@@ -590,6 +602,11 @@ class PlantsAdapter(DockingEngineAdapter):
             (
                 lig.mol_id,
                 lig.smiles,
+                (
+                    str(lig.sdf_path)
+                    if (lig.sdf_path and Path(lig.sdf_path).is_file())
+                    else None
+                ),
                 str(rec_mol2),
                 center,
                 radius,

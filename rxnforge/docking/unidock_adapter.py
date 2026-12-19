@@ -12,6 +12,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from rdkit import Chem
+
 from rxnforge.docking.base import (
     DockingEngineAdapter,
     DockingResult,
@@ -23,6 +25,7 @@ from rxnforge.docking.base import (
 from rxnforge.utils.docking import (
     batch_prepare_ligands_pdbqt,
     compute_safe_gpu_memory_mb,
+    mol_to_pdbqt,
     parse_unidock_pdbqt,
     pdbqt_to_rdkit_mols,
     run_unidock_batch,
@@ -238,6 +241,150 @@ def generate_autogrid4_gpf(
     return gpf_path, lig_types, npts
 
 
+def has_nonzero_pdbqt_charges(
+    pdbqt_path: Path, tol: float = 1e-4
+) -> tuple[bool, float]:
+    """Verify receptor PDBQT contains non-zero partial charges (max(|q|) > tol)."""
+    max_abs = 0.0
+    if not pdbqt_path.is_file():
+        return False, 0.0
+    for line in pdbqt_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if not line.startswith(("ATOM  ", "HETATM")):
+            continue
+        q_val: float | None = None
+        if len(line) >= 76:
+            with_slice = line[70:76].strip()
+            try:
+                q_val = float(with_slice)
+            except ValueError:
+                q_val = None
+        if q_val is None:
+            parts = line.split()
+            if len(parts) >= 2:
+                try:
+                    q_val = float(parts[-2])
+                except ValueError:
+                    q_val = None
+        if q_val is not None and math.isfinite(q_val):
+            max_abs = max(max_abs, abs(q_val))
+    return (max_abs > tol), round(max_abs, 6)
+
+
+def ensure_charged_receptor_pdbqt(
+    receptor_pdbqt: Path,
+    out_dir: Path,
+    *,
+    receptor_clean_pdb: Path | None = None,
+) -> Path:
+    """Copy receptor PDBQT to out_dir, regenerating non-zero charges if all 0.000."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    local_rec = out_dir / receptor_pdbqt.name
+
+    has_q, max_q = has_nonzero_pdbqt_charges(receptor_pdbqt)
+    if has_q:
+        if receptor_pdbqt.resolve() != local_rec.resolve():
+            shutil.copyfile(receptor_pdbqt, local_rec)
+        return local_rec
+
+    logger.warning(
+        "Receptor PDBQT %s has zero partial charges (max(|q|)=%.6f); "
+        "regenerating charged PDBQT for AutoGrid4 in %s.",
+        receptor_pdbqt,
+        max_q,
+        out_dir,
+    )
+
+    clean_src = (
+        Path(receptor_clean_pdb)
+        if (receptor_clean_pdb and Path(receptor_clean_pdb).is_file())
+        else None
+    )
+    if clean_src is None:
+        sibling_clean = receptor_pdbqt.parent / "receptor_clean.pdb"
+        if sibling_clean.is_file():
+            clean_src = sibling_clean
+
+    # Attempt 1: Meeko on receptor_clean.pdb (preferred, yields AMBER/Gasteiger charges)
+    mk_rec = shutil.which("mk_prepare_receptor.py")
+    if mk_rec and clean_src is not None:
+        proc = subprocess.run(
+            [
+                mk_rec,
+                "--read_pdb",
+                str(clean_src),
+                "-p",
+                str(local_rec),
+                "--default_altloc",
+                "A",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        ok_q, _ = has_nonzero_pdbqt_charges(local_rec)
+        if proc.returncode == 0 and ok_q:
+            logger.info("Repaired receptor partial charges via Meeko: %s", local_rec)
+            return local_rec
+
+    # Attempt 2: Open Babel with explicit Gasteiger partial charges
+    ob_bin = shutil.which("obabel")
+    if ob_bin:
+        in_fmt, in_path = (
+            ("-ipdb", str(clean_src))
+            if clean_src is not None
+            else ("-ipdbqt", str(receptor_pdbqt))
+        )
+        proc = subprocess.run(
+            [
+                ob_bin,
+                in_fmt,
+                in_path,
+                "-opdbqt",
+                "-O",
+                str(local_rec),
+                "-xr",
+                "--partialcharge",
+                "gasteiger",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        ok_q, new_max = has_nonzero_pdbqt_charges(local_rec)
+        if proc.returncode == 0 and ok_q:
+            logger.info(
+                "Repaired receptor partial charges via obabel Gasteiger "
+                "(max(|q|)=%.3f): %s",
+                new_max,
+                local_rec,
+            )
+            return local_rec
+
+    raise RuntimeError(
+        f"Receptor PDBQT {receptor_pdbqt} has zero partial charges and automatic "
+        "charge regeneration via Meeko / Open Babel (--partialcharge gasteiger) failed."
+    )
+
+
+def _prepare_pdbqt_from_sdf(
+    sdf_path: Path, out_pdbqt: Path
+) -> tuple[bool, str | None]:
+    """Convert an existing 3D SDF molecule directly to PDBQT preserving ring pucker."""
+    try:
+        suppl = Chem.SDMolSupplier(str(sdf_path), removeHs=False)
+        mol = next((m for m in suppl if m is not None), None)
+        if mol is None or mol.GetNumConformers() == 0:
+            return False, "sdf_load_failed"
+        if not any(a.GetAtomicNum() == 1 for a in mol.GetAtoms()):
+            mol = Chem.AddHs(mol, addCoords=True)
+        ok, _backend, err = mol_to_pdbqt(mol, out_pdbqt)
+        return ok, err
+    except Exception as exc:
+        return False, str(exc)
+
+
 def build_ad4_maps(
     receptor_pdbqt: Path,
     box_center: Sequence[float],
@@ -246,6 +393,7 @@ def build_ad4_maps(
     *,
     map_prefix: str = "receptor",
     spacing: float = 0.375,
+    receptor_clean_pdb: Path | None = None,
 ) -> dict[str, Any]:
     """Run ``autogrid4`` to build AD4 affinity maps for Uni-Dock ``--scoring ad4``."""
     ag_bin = find_autogrid4_binary()
@@ -256,9 +404,11 @@ def build_ad4_maps(
         )
 
     maps_dir.mkdir(parents=True, exist_ok=True)
-    local_rec = maps_dir / receptor_pdbqt.name
-    if receptor_pdbqt.resolve() != local_rec.resolve():
-        shutil.copyfile(receptor_pdbqt, local_rec)
+    local_rec = ensure_charged_receptor_pdbqt(
+        receptor_pdbqt,
+        maps_dir,
+        receptor_clean_pdb=receptor_clean_pdb,
+    )
 
     gpf_path = maps_dir / f"{map_prefix}.gpf"
     glg_path = maps_dir / f"{map_prefix}.glg"
@@ -451,6 +601,14 @@ class _UniDockBaseAdapter(DockingEngineAdapter):
         for lig in ligands:
             if lig.pdbqt_path and Path(lig.pdbqt_path).is_file():
                 pdbqt_map[lig.mol_id] = Path(lig.pdbqt_path)
+            elif lig.sdf_path and Path(lig.sdf_path).is_file():
+                sdf_pdbqt = lig_in_dir / f"{lig.mol_id}.pdbqt"
+                lig_in_dir.mkdir(parents=True, exist_ok=True)
+                ok_sdf, _ = _prepare_pdbqt_from_sdf(Path(lig.sdf_path), sdf_pdbqt)
+                if ok_sdf:
+                    pdbqt_map[lig.mol_id] = sdf_pdbqt
+                else:
+                    need_prep.append((lig.mol_id, lig.smiles))
             else:
                 need_prep.append((lig.mol_id, lig.smiles))
 
@@ -658,6 +816,9 @@ class UniDockAD4Adapter(DockingEngineAdapter):
             box_size,
             maps_dir,
             map_prefix="receptor",
+            receptor_clean_pdb=(
+                Path(receptor_clean_pdb) if Path(receptor_clean_pdb).is_file() else None
+            ),
         )
 
     def dock_batch(
@@ -704,6 +865,14 @@ class UniDockAD4Adapter(DockingEngineAdapter):
         for lig in ligands:
             if lig.pdbqt_path and Path(lig.pdbqt_path).is_file():
                 pdbqt_map[lig.mol_id] = Path(lig.pdbqt_path)
+            elif lig.sdf_path and Path(lig.sdf_path).is_file():
+                sdf_pdbqt = lig_in_dir / f"{lig.mol_id}.pdbqt"
+                lig_in_dir.mkdir(parents=True, exist_ok=True)
+                ok_sdf, _ = _prepare_pdbqt_from_sdf(Path(lig.sdf_path), sdf_pdbqt)
+                if ok_sdf:
+                    pdbqt_map[lig.mol_id] = sdf_pdbqt
+                else:
+                    need_prep.append((lig.mol_id, lig.smiles))
             else:
                 need_prep.append((lig.mol_id, lig.smiles))
 

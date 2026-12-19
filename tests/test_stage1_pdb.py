@@ -109,3 +109,63 @@ def test_pdbio_save_disordered_altlocs_deterministic_tiebreak(tmp_path: Path) ->
     assert len(atom_lines) == 2
     assert "1.000" in atom_lines[0]
     assert "4.500" in atom_lines[1]
+
+
+def test_strip_deposited_hydrogens_preserves_hetatm_metals_and_sanitizes_oxt(
+    tmp_path: Path,
+) -> None:
+    """Verify H/D & legacy 1HB stripping preserves HG metal and drops clashing OXT/HXT."""
+    from Bio.PDB import PDBIO
+
+    from rxnforge.stages.stage1_target import (
+        _ReceptorSelect,
+        _sanitize_clashing_oxt,
+    )
+
+    pdb_text = (
+        "ATOM      1  N   PHE A 305      11.263  28.467 -36.891  1.00 50.00           N\n"
+        "ATOM      2  CA  PHE A 305      10.653  27.515 -37.838  1.00 50.00           C\n"
+        "ATOM      3 1HB  PHE A 305       9.113  26.101 -38.077  1.00 50.00            \n"
+        "ATOM      4  H   PHE A 305      10.944  29.606 -37.006  1.00 50.00           H\n"
+        "ATOM      5  C   PHE A 305      10.370  28.183 -39.185  1.00 50.00           C\n"
+        "ATOM      6  O   PHE A 305      10.992  27.851 -40.203  1.00 50.00           O\n"
+        "ATOM      7  OXT PHE A 305       9.537  28.753 -38.432  1.00 50.00           O\n"
+        "ATOM      8  HXT PHE A 305       9.100  29.100 -38.900  1.00 50.00           H\n"
+        "ATOM      9  CA  ALA A 306       0.000   0.000   0.000  1.00 50.00           C\n"
+        "ATOM     10  C   ALA A 306       1.500   0.000   0.000  1.00 50.00           C\n"
+        "ATOM     11  O   ALA A 306       2.100   1.100   0.000  1.00 50.00           O\n"
+        "ATOM     12  OXT ALA A 306       2.100  -1.100   0.000  1.00 50.00           O\n"
+        "HETATM   13 HG    HG A 500       5.000   5.000   5.000  1.00 20.00            \n"
+        "END\n"
+    )
+    src = tmp_path / "test_h_oxt.pdb"
+    src.write_text(pdb_text, encoding="utf-8")
+    struct = load_structure(src)
+
+    # 1. Verify _ReceptorSelect strips H, 1HB, HXT while retaining mercury HETATM HG
+    out_raw = tmp_path / "raw_stripped.pdb"
+    io = PDBIO()
+    io.set_structure(struct)
+    io.save(
+        str(out_raw),
+        _ReceptorSelect(
+            chains={"A"},
+            exclude_ligand_key=None,
+            keep_metals={"A:HG:500"},
+            keep_waters=set(),
+        ),
+    )
+    raw_txt = out_raw.read_text(encoding="utf-8")
+    assert "1HB" not in raw_txt
+    assert " HXT " not in raw_txt
+    assert "HETATM" in raw_txt and "HG" in raw_txt
+
+    # 2. Verify _sanitize_clashing_oxt drops PHE A:305 OXT+HXT and keeps ALA 306 OXT
+    oxt_pdb = tmp_path / "oxt_check.pdb"
+    oxt_pdb.write_text(pdb_text, encoding="utf-8")
+    dropped = _sanitize_clashing_oxt(oxt_pdb)
+    assert dropped == [("A", "305")]
+    after = oxt_pdb.read_text(encoding="utf-8")
+    assert "OXT PHE A 305" not in after
+    assert "HXT PHE A 305" not in after
+    assert "OXT ALA A 306" in after

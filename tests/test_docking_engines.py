@@ -499,3 +499,62 @@ def test_multi_engine_consensus_gui_fig05_and_dynamic_citations(tmp_path: Path) 
     )
     assert r_2d.status_code == 200
     assert "<svg" in r_2d.text
+
+
+def test_build_ad4_maps_repairs_zero_charge_receptor_pdbqt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Zero-charge receptor PDBQT must be auto-repaired before calling autogrid4."""
+    from rxnforge.docking import unidock_adapter as ua
+
+    zero_rec = tmp_path / "receptor.pdbqt"
+    pdbqt_lines = [
+        "ATOM      1  N   ALA A   1       1.000   2.000   3.000  1.00  0.00    +0.000 N ",
+        "ATOM      2  CA  ALA A   1       2.450   2.000   3.000  1.00  0.00    +0.000 C ",
+        "ATOM      3  C   ALA A   1       3.000   3.400   3.000  1.00  0.00    +0.000 C ",
+        "ATOM      4  O   ALA A   1       2.300   4.400   3.000  1.00  0.00    +0.000 OA",
+        "TER",
+    ]
+    zero_rec.write_text("\n".join(pdbqt_lines) + "\n", encoding="utf-8")
+    ok_before, max_before = ua.has_nonzero_pdbqt_charges(zero_rec)
+    assert ok_before is False
+    assert max_before == 0.0
+
+    # Stub autogrid4 so we verify build_ad4_maps repairs charges BEFORE calling autogrid4
+    maps_dir = tmp_path / "ad4_maps"
+    seen_charged: list[bool] = []
+
+    def _fake_ag4(cmd, cwd=None, **_kwargs):
+        if Path(cmd[0]).name == "autogrid4":
+            local_rec = Path(cwd) / "receptor.pdbqt"
+            has_q, max_q = ua.has_nonzero_pdbqt_charges(local_rec)
+            seen_charged.append(has_q and max_q > 1e-4)
+            # Write stub map files expected by build_ad4_maps
+            (Path(cwd) / "receptor.maps.fld").write_text("# fld\n", encoding="utf-8")
+            for lt in (*ua.AD4_STOCK_LIGAND_TYPES, "e", "d"):
+                (Path(cwd) / f"receptor.{lt}.map").write_text("map\n", encoding="utf-8")
+
+            class _Res:
+                returncode = 0
+                stdout = ""
+                stderr = ""
+
+            return _Res()
+        return real_run(cmd, cwd=cwd, **_kwargs)
+
+    import subprocess as _sp
+
+    real_run = _sp.run
+    monkeypatch.setattr(ua, "find_autogrid4_binary", lambda: Path("/usr/bin/autogrid4"))
+    monkeypatch.setattr(ua.subprocess, "run", _fake_ag4)
+
+    res = ua.build_ad4_maps(
+        zero_rec,
+        box_center=[2.0, 2.5, 3.0],
+        box_size=[20.0, 20.0, 20.0],
+        maps_dir=maps_dir,
+    )
+    assert seen_charged == [True]
+    assert Path(res["maps_fld"]).is_file()
+    ok_after, max_after = ua.has_nonzero_pdbqt_charges(maps_dir / "receptor.pdbqt")
+    assert ok_after is True and max_after > 1e-4
