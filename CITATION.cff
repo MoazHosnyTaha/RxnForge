@@ -11,6 +11,7 @@ authors:
   - family-names: "Taha"
     given-names: "Moaz Hosny"
     affiliation: "Faculty of Pharmacy, Sinai University"
+    orcid: "https://orcid.org/0009-0001-1389-9305"
 keywords:
   - de novo drug design
   - GFlowNet

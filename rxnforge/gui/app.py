@@ -57,7 +57,7 @@ from rxnforge.docking.openeye_adapter import (
     find_openeye_license,
 )
 from rxnforge.preflight import run_preflight_checks
-from rxnforge.reporting.citations import CitationManager
+from rxnforge.reporting.citations import CITATIONS, CitationManager
 from rxnforge.reporting.docx_report import generate_docx_report
 from rxnforge.reporting.figures import (
     export_figures_zip,
@@ -1149,8 +1149,13 @@ def create_app(
             f"PLANTS & OpenEye FRED), GNINA CNN rescoring, PoseBusters ({pb_ver}), "
             f"PLIP ({_pkg_ver('plip')}), RDKit ({rd_ver}), and 3Dmol.js."
         )
+        rxn_cit = CITATIONS["rxnforge"]
         return {
             "version": __version__,
+            "author": "Moaz Hosny Taha",
+            "author_orcid": rxn_cit.author_orcid,
+            "repository_url": rxn_cit.url,
+            "doi": rxn_cit.doi,
             "tools": tools,
             "bibtex": bibtex,
             "software_summary": summary,

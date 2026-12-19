@@ -3549,8 +3549,19 @@
     try {
       const data = await apiJson("/api/about");
       aboutLoaded = true;
-      $("#about-version-line").textContent =
-        `RxnForge v${data.version} · Synthesis-Aware De Novo Drug Design Workbench`;
+      const vLine = $("#about-version-line");
+      if (vLine) {
+        const orcidHtml = data.author_orcid
+          ? ` · <a href="${escHtml(data.author_orcid)}" target="_blank" rel="noopener">ORCID</a>`
+          : "";
+        const doiHtml = data.doi
+          ? ` · <a href="https://doi.org/${escHtml(data.doi)}" target="_blank" rel="noopener">DOI: ${escHtml(data.doi)}</a>`
+          : "";
+        vLine.innerHTML =
+          `RxnForge v${escHtml(data.version)} · Synthesis-Aware De Novo Drug Design Workbench` +
+          orcidHtml +
+          doiHtml;
+      }
       const grid = $("#about-tools-grid");
       if (grid) {
         grid.innerHTML = (data.tools || [])

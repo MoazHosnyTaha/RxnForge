@@ -14,6 +14,7 @@
   <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20Ubuntu-E95420?logo=ubuntu&logoColor=white" alt="Linux / Ubuntu" />
   <img src="https://img.shields.io/badge/Version-1.0.0-1B365D" alt="Version 1.0.0" />
   <a href="https://github.com/MoazHosnyTaha/RxnForge/actions/workflows/ci.yml"><img src="https://github.com/MoazHosnyTaha/RxnForge/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://orcid.org/0009-0001-1389-9305"><img src="https://img.shields.io/badge/ORCID-0009--0001--1389--9305-A6CE39?logo=orcid&logoColor=white" alt="ORCID 0009-0001-1389-9305" /></a>
 </p>
 
 ---
@@ -148,6 +149,8 @@ Every completed campaign writes:
 ---
 
 ## How to Cite
+
+**Author:** Moaz Hosny Taha — Faculty of Pharmacy, Sinai University ([ORCID: 0009-0001-1389-9305](https://orcid.org/0009-0001-1389-9305))
 
 If you use **RxnForge** in your publications, please cite RxnForge alongside upstream **RxnFlow v2** and the docking/QC tools used in your campaign (all automatically formatted inside `references.bib` and `CITATION.cff`):
 

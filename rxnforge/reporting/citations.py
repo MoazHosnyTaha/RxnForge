@@ -23,6 +23,8 @@ class Citation:
     pages: str = ""
     doi: str = ""
     url: str = ""
+    publisher: str = ""
+    author_orcid: str = ""
 
     def format_text(self) -> str:
         """Render clean Vancouver/ACS-style citation text."""
@@ -66,12 +68,17 @@ class Citation:
             lines.append(f"  number = {{{self.issue}}},")
         if self.pages:
             lines.append(f"  pages = {{{self.pages}}},")
+        if self.publisher:
+            lines.append(f"  publisher = {{{self.publisher}}},")
         if self.doi:
             lines.append(f"  doi = {{{self.doi}}},")
         if self.url:
             lines.append(f"  url = {{{self.url}}},")
         lines.append("}")
         return "\n".join(lines)
+
+
+AUTHOR_ORCID = "https://orcid.org/0009-0001-1389-9305"
 
 
 CITATIONS: dict[str, Citation] = {
@@ -85,6 +92,7 @@ CITATIONS: dict[str, Citation] = {
         venue="Faculty of Pharmacy, Sinai University (v1.0.0)",
         year=2026,
         url="https://github.com/MoazHosnyTaha/RxnForge",
+        author_orcid=AUTHOR_ORCID,
     ),
     "rxnflow": Citation(
         key="rxnflow",
