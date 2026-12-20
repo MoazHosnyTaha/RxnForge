@@ -621,6 +621,102 @@ def _layout_residue_pills(
                 )
 
 
+def _box_overlap_area(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+) -> float:
+    """Return overlap area between two axis-aligned boxes (xmin, ymin, xmax, ymax)."""
+    ox = min(a[2], b[2]) - max(a[0], b[0])
+    oy = min(a[3], b[3]) - max(a[1], b[1])
+    if ox <= 0.0 or oy <= 0.0:
+        return 0.0
+    return ox * oy
+
+
+def _place_distance_label(
+    start_xy: tuple[float, float],
+    end_xy: tuple[float, float],
+    pill_boxes: list[tuple[float, float, float, float]],
+    atom_label_boxes: list[tuple[float, float, float, float]],
+    coords_2d: np.ndarray,
+    placed_dist_boxes: list[tuple[float, float, float, float]],
+    *,
+    compact: bool = False,
+) -> tuple[float, float, tuple[float, float, float, float]]:
+    """Choose a collision-free position for a polar distance pill along/near a contact.
+
+    Checks exact AABB clearance against all residue pills (including gold double borders),
+    ligand heteroatom labels, heavy atoms, and previously placed distance pills so text
+    never clips.
+    """
+    sx, sy = start_xy
+    ex, ey = end_xy
+    seg_dx = ex - sx
+    seg_dy = ey - sy
+    seg_len = math.hypot(seg_dx, seg_dy)
+    if seg_len < 1e-5:
+        nx, ny = 0.0, 1.0
+    else:
+        nx, ny = -seg_dy / seg_len, seg_dx / seg_len
+
+    dw = 0.44 if compact else 0.50
+    dh = 0.21 if compact else 0.24
+    hw = 0.5 * dw
+    hh = 0.5 * dh
+
+    best_xy = (sx + 0.52 * seg_dx, sy + 0.52 * seg_dy)
+    best_box = (best_xy[0] - hw, best_xy[1] - hh, best_xy[0] + hw, best_xy[1] + hh)
+    best_cost = 1e18
+
+    t_grid = (0.50, 0.44, 0.56, 0.38, 0.62, 0.32, 0.68, 0.26, 0.74)
+    perp_grid = (0.0, 0.16, -0.16, 0.28, -0.28, 0.40, -0.40)
+
+    for perp_off in perp_grid:
+        for t_cand in t_grid:
+            cx = sx + t_cand * seg_dx + nx * perp_off
+            cy = sy + t_cand * seg_dy + ny * perp_off
+            cand_box = (cx - hw, cy - hh, cx + hw, cy + hh)
+            # Padded clearance box so pills never visually kiss neighboring borders
+            pad = 0.055 if compact else 0.065
+            clr_box = (cx - hw - pad, cy - hh - pad, cx + hw + pad, cy + hh + pad)
+
+            cost = 0.0
+            # Heavy penalty for overlapping any residue pill
+            for pb in pill_boxes:
+                ov = _box_overlap_area(clr_box, pb)
+                if ov > 0.0:
+                    cost += 220.0 * (ov + 0.04)
+            # Heavy penalty for overlapping any ligand heteroatom text box
+            for ab in atom_label_boxes:
+                ov = _box_overlap_area(clr_box, ab)
+                if ov > 0.0:
+                    cost += 200.0 * (ov + 0.04)
+            # Heavy penalty for overlapping sibling distance pills
+            for db in placed_dist_boxes:
+                ov = _box_overlap_area(clr_box, db)
+                if ov > 0.0:
+                    cost += 240.0 * (ov + 0.04)
+            # Moderate penalty for sitting right on top of a ligand heavy atom vertex
+            if len(coords_2d) > 0:
+                clx = np.clip(coords_2d[:, 0], cx - hw, cx + hw)
+                cly = np.clip(coords_2d[:, 1], cy - hh, cy + hh)
+                min_d = float(
+                    np.min(np.hypot(coords_2d[:, 0] - clx, coords_2d[:, 1] - cly))
+                )
+                if min_d < 0.14:
+                    cost += 35.0 * ((0.14 - min_d) + 0.04)
+
+            # Tie-breaker: prefer centered on the dashed line (t ~ 0.50, perp = 0)
+            cost += 1.4 * abs(t_cand - 0.50) + 4.5 * abs(perp_off)
+
+            if cost < best_cost:
+                best_cost = cost
+                best_xy = (cx, cy)
+                best_box = cand_box
+
+    return best_xy[0], best_xy[1], best_box
+
+
 def _clip_line_to_pill_edge(
     start_xy: tuple[float, float],
     pill_xy: tuple[float, float],
@@ -872,6 +968,28 @@ def draw_2d_interaction_on_ax(
     pill_fs = 7.3 if compact else 8.6
     dist_fs = 6.7 if compact else 7.8
 
+    # Build obstacle bounding boxes for collision-free polar distance pill placement
+    pill_boxes: list[tuple[float, float, float, float]] = []
+    for c in contacts:
+        px, py = c.pill_xy
+        extra_b = 0.055 if c.shared_with_ref else 0.025
+        hw = 0.5 * c.pill_w + extra_b
+        hh = 0.5 * c.pill_h + extra_b
+        pill_boxes.append((px - hw, py - hh, px + hw, py + hh))
+
+    atom_label_boxes: list[tuple[float, float, float, float]] = []
+    for idx in range(mol_2d.GetNumAtoms()):
+        lbl = _atom_display_label(mol_2d.GetAtomWithIdx(idx))
+        if not lbl:
+            continue
+        ax_x, ax_y = float(coords_2d[idx, 0]), float(coords_2d[idx, 1])
+        char_w = 0.11 if compact else 0.13
+        ahw = 0.5 * (len(lbl) * char_w + 0.10)
+        ahh = 0.12 if compact else 0.14
+        atom_label_boxes.append((ax_x - ahw, ax_y - ahh, ax_x + ahw, ax_y + ahh))
+
+    placed_dist_boxes: list[tuple[float, float, float, float]] = []
+
     # Draw dashed interaction lines & distance labels first (behind pills, above bonds)
     for c in contacts:
         st = INTERACTION_STYLE.get(c.primary_type, INTERACTION_STYLE["Hydrophobic"])
@@ -909,26 +1027,18 @@ def draw_2d_interaction_on_ax(
             )
 
         # Boxed distance label strictly for polar/salt-bridge/pi/halogen contacts,
-        # nudged toward the residue pill so it never touches ligand heteroatom labels
+        # placed with bounding-box clearance against pills, heteroatoms, and siblings
         if st["show_dist"] and c.distance_angstrom is not None:
-            seg_dx = end_xy[0] - c.anchor_xy[0]
-            seg_dy = end_xy[1] - c.anchor_xy[1]
-            best_t = 0.60
-            for t_cand in (0.60, 0.65, 0.70, 0.56):
-                tx = c.anchor_xy[0] + t_cand * seg_dx
-                ty = c.anchor_xy[1] + t_cand * seg_dy
-                if len(coords_2d) == 0:
-                    best_t = t_cand
-                    break
-                min_lig_d = float(
-                    np.min(np.hypot(coords_2d[:, 0] - tx, coords_2d[:, 1] - ty))
-                )
-                if min_lig_d >= 0.34:
-                    best_t = t_cand
-                    break
-                best_t = t_cand
-            mx = c.anchor_xy[0] + best_t * seg_dx
-            my = c.anchor_xy[1] + best_t * seg_dy
+            mx, my, dist_box = _place_distance_label(
+                c.anchor_xy,
+                end_xy,
+                pill_boxes,
+                atom_label_boxes,
+                coords_2d,
+                placed_dist_boxes,
+                compact=compact,
+            )
+            placed_dist_boxes.append(dist_box)
             ax.text(
                 mx,
                 my,
@@ -939,11 +1049,11 @@ def draw_2d_interaction_on_ax(
                 fontweight="bold",
                 color=st["color"],
                 bbox={
-                    "boxstyle": "round,pad=0.16",
+                    "boxstyle": "round,pad=0.15",
                     "facecolor": "#ffffff",
                     "edgecolor": st["color"],
                     "linewidth": 0.7,
-                    "alpha": 0.96,
+                    "alpha": 0.97,
                 },
                 zorder=8,
             )
@@ -993,12 +1103,15 @@ def draw_2d_interaction_on_ax(
             zorder=10,
         )
 
-    # Compute exact bounding box over ligand + all pills so nothing ever clips
+    # Compute exact bounding box over ligand + all pills + distance boxes
     xs = list(coords_2d[:, 0]) if len(coords_2d) > 0 else [0.0]
     ys = list(coords_2d[:, 1]) if len(coords_2d) > 0 else [0.0]
     for c in contacts:
         xs.extend([c.pill_xy[0] - 0.5 * c.pill_w, c.pill_xy[0] + 0.5 * c.pill_w])
         ys.extend([c.pill_xy[1] - 0.5 * c.pill_h, c.pill_xy[1] + 0.5 * c.pill_h])
+    for db in placed_dist_boxes:
+        xs.extend([db[0], db[2]])
+        ys.extend([db[1], db[3]])
 
     pad = 0.28 if compact else 0.34
     xmin, xmax = min(xs) - pad, max(xs) + pad

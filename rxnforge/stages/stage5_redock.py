@@ -927,38 +927,63 @@ def generate_final_report(
         ]
     )
 
+    has_vina = bool(
+        "vina_kcal" in consensus_df.columns and consensus_df["vina_kcal"].notna().any()
+    )
+    has_primary = bool(
+        "primary_score" in consensus_df.columns
+        and consensus_df["primary_score"].notna().any()
+    )
+    has_le = bool(
+        "vina_le" in consensus_df.columns and consensus_df["vina_le"].notna().any()
+    )
     cols: list[tuple[str, str]] = [
         ("consensus_rank", "Rank"),
         ("mol_id", "ID"),
     ]
-    if "vina_kcal" in consensus_df.columns and consensus_df["vina_kcal"].notna().any():
+    if prim_eid == "unidock_vina" and has_vina:
+        cols.extend([("vina_kcal", "Vina"), ("delta_vina_vs_ref", "ΔRef")])
+        if has_le:
+            cols.append(("vina_le", "LE"))
+    elif has_primary:
+        cols.extend(
+            [
+                ("primary_score", prim_adapter.short_label),
+                ("delta_primary_vs_ref", "ΔRef"),
+            ]
+        )
+        if has_le and not has_vina:
+            cols.append(("vina_le", "LE"))
+    elif has_vina:
+        cols.extend([("vina_kcal", "Vina"), ("delta_vina_vs_ref", "ΔRef")])
+        if has_le:
+            cols.append(("vina_le", "LE"))
+
+    if has_vina and prim_eid != "unidock_vina":
         cols.append(("vina_kcal", "Vina"))
-        cols.append(("delta_vina_vs_ref", "ΔVina"))
-    elif (
-        "primary_score" in consensus_df.columns
-        and consensus_df["primary_score"].notna().any()
-    ):
-        cols.append(("primary_score", prim_adapter.short_label))
-        cols.append(("delta_primary_vs_ref", "ΔRef"))
-    if "vina_le" in consensus_df.columns and consensus_df["vina_le"].notna().any():
-        cols.append(("vina_le", "LE"))
+        if has_le:
+            cols.append(("vina_le", "LE(Vina)"))
     if (
-        "vinardo_kcal" in consensus_df.columns
+        prim_eid != "unidock_vinardo"
+        and "vinardo_kcal" in consensus_df.columns
         and consensus_df["vinardo_kcal"].notna().any()
     ):
         cols.append(("vinardo_kcal", "Vinardo"))
     if (
-        "unidock_ad4_score" in consensus_df.columns
+        prim_eid != "unidock_ad4"
+        and "unidock_ad4_score" in consensus_df.columns
         and consensus_df["unidock_ad4_score"].notna().any()
     ):
         cols.append(("unidock_ad4_score", "AD4"))
     if (
-        "plants_chemplp_score" in consensus_df.columns
+        prim_eid != "plants_chemplp"
+        and "plants_chemplp_score" in consensus_df.columns
         and consensus_df["plants_chemplp_score"].notna().any()
     ):
         cols.append(("plants_chemplp_score", "PLANTS"))
     if (
-        "openeye_fred_score" in consensus_df.columns
+        prim_eid != "openeye_fred"
+        and "openeye_fred_score" in consensus_df.columns
         and consensus_df["openeye_fred_score"].notna().any()
     ):
         cols.append(("openeye_fred_score", "FRED"))
@@ -1967,19 +1992,26 @@ def run_stage5(
             ("consensus_rank", "Rank", "right"),
             ("mol_id", "ID", "left"),
         ]
-        if (
-            primary_engine != "unidock_vina"
-            and consensus_df["primary_score"].notna().any()
-        ):
+        has_vina_lb = bool(consensus_df["vina_kcal"].notna().any())
+        has_le_lb = bool(consensus_df["vina_le"].notna().any())
+        if primary_engine == "unidock_vina" and has_vina_lb:
+            lb_cols.append(("vina_kcal", "Vina", "right"))
+            lb_cols.append(("delta_vina_vs_ref", "ΔRef", "right"))
+            if has_le_lb:
+                lb_cols.append(("vina_le", "LE", "right"))
+        elif consensus_df["primary_score"].notna().any():
             lb_cols.append(("primary_score", primary_adapter.short_label, "right"))
             lb_cols.append(("delta_primary_vs_ref", "ΔRef", "right"))
-        if consensus_df["vina_kcal"].notna().any():
+            if has_le_lb and not has_vina_lb:
+                lb_cols.append(("vina_le", "LE", "right"))
+        if primary_engine != "unidock_vina" and has_vina_lb:
             lb_cols.append(("vina_kcal", "Vina", "right"))
-            if primary_engine == "unidock_vina":
-                lb_cols.append(("delta_vina_vs_ref", "ΔRef", "right"))
-        if consensus_df["vina_le"].notna().any():
-            lb_cols.append(("vina_le", "LE", "right"))
-        if consensus_df["vinardo_kcal"].notna().any():
+            if has_le_lb:
+                lb_cols.append(("vina_le", "LE(Vina)", "right"))
+        if (
+            primary_engine != "unidock_vinardo"
+            and consensus_df["vinardo_kcal"].notna().any()
+        ):
             lb_cols.append(("vinardo_kcal", "Vinardo", "right"))
         if (
             primary_engine != "unidock_ad4"

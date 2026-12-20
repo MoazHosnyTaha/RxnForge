@@ -237,3 +237,51 @@ def test_partial_exp4_aggregation_tables_and_scale_safe_figures(tmp_path: Path) 
 
     assert (sdir / "benchmark_summary.json").is_file()
     assert (sdir / "benchmark_report.md").is_file()
+
+
+def test_exp4_reads_unique_known_actives_and_marks_self_completed(tmp_path: Path) -> None:
+    bench = _load_bench_module()
+    out_dir = tmp_path / "bench_complete_meta"
+    st = bench.BenchmarkState(out_dir)
+
+    # Mark all 37 non-exp4 tasks completed and exp4 initially in_progress
+    queue = bench.build_task_queue()
+    for tdef in queue:
+        rec = st.ensure_task(tdef)
+        if tdef.task_id == "exp4_aggregate_and_figures":
+            rec.status = "in_progress"
+        else:
+            rec.status = "completed"
+            rec.elapsed_sec = 10.0
+
+    # Write realistic Stage 4 novelty summary using RxnForge's actual key
+    s4_dir = out_dir / "exp2_denovo" / "exp2_cdk2_1ke6_full" / "stage4_filter"
+    s4_dir.mkdir(parents=True, exist_ok=True)
+    (s4_dir / "stage4_novelty_summary.json").write_text(
+        json.dumps(
+            {
+                "resolution_source": "auto",
+                "chembl_target_id": "CHEMBL301",
+                "unique_known_actives": 1815,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    summary = bench.run_exp4_aggregation(out_dir, st)
+    assert summary["completed_tasks"] == len(queue)
+    assert summary["total_tasks"] == len(queue)
+
+    t2 = pd.read_csv(out_dir / "summary" / "table2_denovo_case_studies.csv")
+    cdk2_row = t2[t2["campaign"] == "exp2_cdk2_1ke6_full"].iloc[0]
+    assert int(cdk2_row["chembl_actives"]) == 1815
+
+    t4 = pd.read_csv(out_dir / "summary" / "table4_runtime_vram_profile.csv")
+    exp4_row = t4[t4["task_id"] == "exp4_aggregate_and_figures"].iloc[0]
+    assert str(exp4_row["status"]) == "COMPLETED"
+    assert float(exp4_row["elapsed_sec"]) > 0.0
+
+    rep_md = (out_dir / "summary" / "benchmark_report.md").read_text(encoding="utf-8")
+    assert f"{len(queue)} / {len(queue)} tasks completed" in rep_md
+    assert "IN_PROGRESS" not in rep_md
+

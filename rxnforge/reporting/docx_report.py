@@ -680,8 +680,15 @@ def generate_docx_report(
             if has_gnina_scores:
                 orth_parts.append(f"CNNaff={_fmt(row.get('gnina_cnn_affinity'))}")
             orth_str = f", {', '.join(orth_parts)}" if orth_parts else ""
+            le_lbl = (
+                "LE(Vina)"
+                if (has_vina_scores and prim_eid != "unidock_vina")
+                else "LE"
+            )
             le_part = (
-                f", LE={_fmt(row.get('vina_le'))}" if pd.notna(row.get("vina_le")) else ""
+                f", {le_lbl}={_fmt(row.get('vina_le'))}"
+                if pd.notna(row.get("vina_le"))
+                else ""
             )
             callout_lines.append(
                 f"Lead {idx}: {row['mol_id']} — {prim_adapter.short_label}="
@@ -1042,16 +1049,18 @@ def generate_docx_report(
             doc,
             f"During Stage 3 generative optimization ({config.stage3.num_steps:,} "
             f"steps), the RxnFlow v2 Trajectory-Balance policy steadily improved "
-            f"Uni-Dock binding affinity and drug-likeness while discovering diverse "
-            f"synthesizable scaffolds, as tracked in Figure {fig_num}.",
+            f"{prim_adapter.display_name} docking scores and drug-likeness while "
+            f"discovering diverse synthesizable scaffolds, as tracked in "
+            f"Figure {fig_num}.",
         )
         if not _embed_manifest_fig("fig02_gflownet_convergence", width=6.4):
             _add_figure(
                 doc,
                 conv_png,
                 f"Figure {fig_num}. Stage 3 RxnFlow v2 GFlowNet training convergence "
-                f"(Mean & Top-10 Uni-Dock Vina affinity, QED, scalarized reward, unique "
-                f"molecules, and diverse modes vs. cumulative oracle calls).",
+                f"(Mean & Top-10 {prim_adapter.display_name} score, QED, scalarized "
+                f"reward, unique molecules, and diverse modes vs. cumulative oracle "
+                f"calls).",
                 width_inches=6.4,
             )
             fig_num += 1
@@ -1142,23 +1151,40 @@ def generate_docx_report(
             f"are reported in Table 3{fig5_ref}.{ref_rank_note}",
         )
 
+        has_le = bool(
+            "vina_le" in consensus_df.columns and consensus_df["vina_le"].notna().any()
+        )
+        has_primary_col = bool(
+            "primary_score" in consensus_df.columns
+            and consensus_df["primary_score"].notna().any()
+        )
         c_cols: list[tuple[str, str]] = [
             ("consensus_rank", "Rank"),
             ("mol_id", "ID"),
         ]
-        if has_vina_scores:
+        # Primary engine score + ΔRef always appear first
+        if prim_eid == "unidock_vina" and has_vina_scores:
             c_cols.append(("vina_kcal", "Vina"))
-            if prim_eid == "unidock_vina":
-                c_cols.append(("delta_vina_vs_ref", "ΔRef"))
-        elif (
-            "primary_score" in consensus_df.columns
-            and consensus_df["primary_score"].notna().any()
-        ):
+            c_cols.append(("delta_vina_vs_ref", "ΔRef"))
+            if has_le:
+                c_cols.append(("vina_le", "LE"))
+        elif has_primary_col:
             c_cols.append(("primary_score", prim_adapter.short_label))
             c_cols.append(("delta_primary_vs_ref", "ΔRef"))
-        if "vina_le" in consensus_df.columns and consensus_df["vina_le"].notna().any():
-            c_cols.append(("vina_le", "LE"))
-        if has_vinardo_scores:
+            if has_le and not has_vina_scores:
+                c_cols.append(("vina_le", "LE"))
+        elif has_vina_scores:
+            c_cols.append(("vina_kcal", "Vina"))
+            c_cols.append(("delta_vina_vs_ref", "ΔRef"))
+            if has_le:
+                c_cols.append(("vina_le", "LE"))
+
+        # Orthogonal engines (strictly excluding primary engine so zero duplicates)
+        if has_vina_scores and prim_eid != "unidock_vina":
+            c_cols.append(("vina_kcal", "Vina"))
+            if has_le:
+                c_cols.append(("vina_le", "LE(Vina)"))
+        if has_vinardo_scores and prim_eid != "unidock_vinardo":
             c_cols.append(("vinardo_kcal", "Vinardo"))
         if has_ad4_scores and prim_eid != "unidock_ad4":
             c_cols.append(("unidock_ad4_score", "AD4"))
@@ -1320,7 +1346,7 @@ def generate_docx_report(
             )
 
             dock_parts: list[str] = []
-            if has_vina_scores:
+            if prim_eid == "unidock_vina" and has_vina_scores:
                 dock_parts.append(
                     f"Vina = {_fmt(row.get('vina_kcal'))} kcal/mol "
                     f"(ΔRef = {_fmt_signed(row.get('delta_vina_vs_ref'))}, "
@@ -1332,13 +1358,28 @@ def generate_docx_report(
                     f"{prim_adapter.short_label} = {_fmt(row.get('primary_score'))}"
                     f"{prim_unit_sfx} (ΔRef = {d_ref_s})"
                 )
-            if has_vinardo_scores:
+            elif has_vina_scores:
+                dock_parts.append(
+                    f"Vina = {_fmt(row.get('vina_kcal'))} kcal/mol "
+                    f"(ΔRef = {_fmt_signed(row.get('delta_vina_vs_ref'))}, "
+                    f"LE = {_fmt(row.get('vina_le'))})"
+                )
+            if has_vina_scores and prim_eid != "unidock_vina":
+                le_s = (
+                    f" (LE(Vina) = {_fmt(row.get('vina_le'))})"
+                    if pd.notna(row.get("vina_le"))
+                    else ""
+                )
+                dock_parts.append(
+                    f"Vina = {_fmt(row.get('vina_kcal'))} kcal/mol{le_s}"
+                )
+            if has_vinardo_scores and prim_eid != "unidock_vinardo":
                 dock_parts.append(f"Vinardo = {_fmt(row.get('vinardo_kcal'))} kcal/mol")
-            if has_ad4_scores:
+            if has_ad4_scores and prim_eid != "unidock_ad4":
                 dock_parts.append(f"AD4 = {_fmt(row.get('unidock_ad4_score'))} kcal/mol")
-            if has_plants_scores:
+            if has_plants_scores and prim_eid != "plants_chemplp":
                 dock_parts.append(f"PLANTS = {_fmt(row.get('plants_chemplp_score'))}")
-            if has_fred_scores:
+            if has_fred_scores and prim_eid != "openeye_fred":
                 dock_parts.append(f"FRED = {_fmt(row.get('openeye_fred_score'))}")
             dock_parts.append(
                 f"Pose Consensus RMSD = {_fmt(row.get('vina_vinardo_rmsd_A'))} Å"

@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -642,16 +643,42 @@ def fetch_chembl_known_actives(
         offset = 0
         limit = 500
         while len(actives) < max_molecules:
-            params = {
-                "target_chembl_id": tid,
-                "pchembl_value__gte": f"{min_pchembl:.2f}",
-                "limit": limit,
-                "offset": offset,
-                "format": "json",
-            }
-            resp = requests.get(base_url, params=params, timeout=45)
-            resp.raise_for_status()
-            payload = resp.json()
+            payload: dict[str, Any] | None = None
+            last_exc: Exception | None = None
+            for attempt in range(4):
+                page_limit = limit if attempt < 2 else 250
+                params = {
+                    "target_chembl_id": tid,
+                    "pchembl_value__gte": f"{min_pchembl:.2f}",
+                    "limit": page_limit,
+                    "offset": offset,
+                    "format": "json",
+                }
+                headers = {"Connection": "close"} if attempt >= 1 else None
+                try:
+                    resp = requests.get(
+                        base_url, params=params, headers=headers, timeout=60
+                    )
+                    resp.raise_for_status()
+                    payload = resp.json()
+                    limit = page_limit
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    wait_s = 1.5 * (2**attempt)
+                    logger.warning(
+                        "ChEMBL page fetch failed for %s (offset=%d, attempt %d/4): "
+                        "%s; retrying in %.1fs...",
+                        tid,
+                        offset,
+                        attempt + 1,
+                        exc,
+                        wait_s,
+                    )
+                    time.sleep(wait_s)
+            if payload is None:
+                assert last_exc is not None
+                raise last_exc
             rows = payload.get("activities", [])
             if not rows:
                 break
@@ -1314,7 +1341,8 @@ def run_aizynthcli_batch(
     out_gz.unlink(missing_ok=True)
 
     # Each aizynthcli worker loads zinc_stock.hdf5 (~2.5-3.5 GiB RAM in memory).
-    # Cap --nproc=1 on <=16 GiB / low-free-RAM hosts to prevent OOM/swap thrash.
+    # On <=16 GiB / low-free-RAM hosts, omit --nproc completely so aizynthcli runs
+    # directly in a single process (passing --nproc 1 still forks a worker process).
     hw = detect_hardware()
     max_safe_procs = 1 if (hw.ram_total_gb <= 16.0 or hw.ram_available_gb < 10.0) else 2
     nproc = max(1, min(int(num_workers), max_safe_procs))
@@ -1326,9 +1354,9 @@ def run_aizynthcli_batch(
         str(config_path),
         "--output",
         str(out_gz),
-        "--nproc",
-        str(nproc),
     ]
+    if nproc > 1:
+        cmd.extend(["--nproc", str(nproc)])
     logger.info("Executing AiZynthFinder CLI: %s", " ".join(cmd))
     proc = subprocess.run(
         cmd,
@@ -1338,10 +1366,21 @@ def run_aizynthcli_batch(
         check=False,
     )
     if proc.returncode != 0:
+        oom_note = (
+            " (likely OOM-killed by OS; close heavy apps or reduce batch size)"
+            if proc.returncode in (-9, 137)
+            else ""
+        )
+        tail_msg = (proc.stderr or proc.stdout)[-500:].strip()
         logger.warning(
-            "aizynthcli exited with code %d: %s",
+            "aizynthcli exited with code %d%s: %s",
             proc.returncode,
-            (proc.stderr or proc.stdout)[-500:],
+            oom_note,
+            tail_msg,
+        )
+        console.print(
+            f"[bold yellow]Warning:[/] AiZynthFinder CLI exited with code "
+            f"{proc.returncode}{oom_note}."
         )
     return parse_aizynth_output(out_gz, smiles_list)
 
@@ -2097,7 +2136,7 @@ def run_stage4(
         funnel.record(
             f"Top-{s4.top_n_candidates} Diverse Selection",
             len(top_candidates),
-            "Ranked by Uni-Dock Vina score & QED",
+            f"Ranked by {primary_adapter.display_name} score & QED",
         )
 
         # 10. Synthesis Route Audit + 2D Pathway Diagrams + Optional AiZynthFinder
@@ -2218,7 +2257,7 @@ def run_stage4(
             header_style="bold green",
         )
         preview.add_column("ID", style="bold")
-        preview.add_column("Vina", justify="right")
+        preview.add_column(primary_adapter.short_label, justify="right")
         preview.add_column("LE", justify="right")
         preview.add_column("QED", justify="right")
         preview.add_column("SA", justify="right")

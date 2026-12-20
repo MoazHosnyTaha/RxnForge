@@ -1458,6 +1458,10 @@ def _render_bench_fig2(
 
         has_any = any(len(v) > 0 for v in box_data)
         if has_any:
+            all_vals = [x for sub_v in box_data for x in sub_v]
+            y_lo = float(min(all_vals))
+            y_hi = float(max(all_vals))
+            y_span = max(y_hi - y_lo, 0.5)
             positions = list(range(1, len(box_data) + 1))
             for pos, vals, col in zip(positions, box_data, box_colors, strict=True):
                 if vals:
@@ -1474,15 +1478,26 @@ def _render_bench_fig2(
                     for med in bp["medians"]:
                         med.set_color("#0F172A")
                         med.set_linewidth(1.5)
+                    y_label = float(max(vals)) + 0.045 * y_span
                     ax.text(
                         pos,
-                        float(np.median(vals)),
+                        y_label,
                         f"{np.median(vals):.2f}",
                         ha="center",
                         va="bottom",
-                        fontsize=7.0,
+                        fontsize=6.9,
                         fontweight="bold",
+                        color="#0F172A",
+                        bbox={
+                            "boxstyle": "round,pad=0.14",
+                            "facecolor": "#FFFFFF",
+                            "edgecolor": col,
+                            "linewidth": 0.75,
+                            "alpha": 0.95,
+                        },
+                        zorder=5,
                     )
+            ax.set_ylim(y_lo - 0.07 * y_span, y_hi + 0.25 * y_span)
             ax.set_xticks(positions)
             ax.set_xticklabels(box_labels, fontsize=8.0)
         else:
@@ -1751,6 +1766,37 @@ def _summarize_campaign_dir(
                 mean_qed = _mean_col("qed")
                 mean_sa = _mean_col("sa_score")
 
+    chembl_actives: int | None = None
+    for key in ("unique_known_actives", "total_unique_actives"):
+        raw_act = s4_nov.get(key)
+        if raw_act is not None:
+            with contextlib.suppress(TypeError, ValueError):
+                val_act = int(raw_act)
+                if val_act > 0:
+                    chembl_actives = val_act
+                    break
+    if chembl_actives is None:
+        meta_p = camp_dir / "stage4_filter" / "chembl_known_actives.meta.json"
+        if meta_p.is_file():
+            meta_d = _safe_read_json(meta_p)
+            with contextlib.suppress(TypeError, ValueError):
+                val_act = int(meta_d.get("unique_count") or 0)
+                if val_act > 0:
+                    chembl_actives = val_act
+    if chembl_actives is None:
+        smi_p = camp_dir / "stage4_filter" / "chembl_known_actives.smi"
+        if smi_p.is_file():
+            with contextlib.suppress(OSError):
+                n_lines = sum(
+                    1
+                    for ln in smi_p.read_text(
+                        encoding="utf-8", errors="ignore"
+                    ).splitlines()
+                    if ln.strip()
+                )
+                if n_lines > 0:
+                    chembl_actives = n_lines
+
     row = {
         "campaign": spec.task_id,
         "pdb_id": spec.pdb_id,
@@ -1765,7 +1811,7 @@ def _summarize_campaign_dir(
         "final_leads_n": n_final,
         "unique_scaffolds": len(scaffolds) if lead_df is not None else None,
         "novel_pct": novel_pct,
-        "chembl_actives": s4_nov.get("total_unique_actives"),
+        "chembl_actives": chembl_actives,
         "aizynth_solved_pct": az_solve_pct,
         "posebusters_pass_pct": pb_pass_pct,
         "mean_qed": mean_qed,
@@ -1790,8 +1836,12 @@ def run_exp4_aggregation(
     state: BenchmarkState,
     *,
     catalog_path: Path | None = None,
+    exp4_start_monotonic: float | None = None,
 ) -> dict[str, Any]:
     """Aggregate all completed/partial results into tables, figures & summary report."""
+    t_agg0 = (
+        exp4_start_monotonic if exp4_start_monotonic is not None else time.monotonic()
+    )
     summary_dir = out_dir / "summary"
     summary_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1903,34 +1953,6 @@ def run_exp4_aggregation(
         latex_label="tab:oracle_comparison",
     )
 
-    # Table 4: Runtime & VRAM / RAM profile across all tasks
-    t4_rows: list[dict[str, Any]] = []
-    for tdef in build_task_queue():
-        rec = state.tasks.get(tdef.task_id)
-        t4_rows.append(
-            {
-                "task_id": tdef.task_id,
-                "experiment": tdef.experiment,
-                "status": rec.status.upper() if rec else "PENDING",
-                "checkpoint_step": (
-                    f"{rec.checkpoint_step}/{rec.target_steps}"
-                    if (rec and rec.checkpoint_step is not None and rec.target_steps)
-                    else ("—" if not rec else rec.checkpoint_step)
-                ),
-                "elapsed_sec": round(rec.elapsed_sec, 1) if rec else 0.0,
-                "peak_vram_mb": rec.peak_vram_mb if rec else None,
-                "peak_ram_mb": rec.peak_ram_mb if rec else None,
-            }
-        )
-    df4 = pd.DataFrame(t4_rows)
-    t4_files = _write_table_trio(
-        df4,
-        summary_dir,
-        "table4_runtime_vram_profile",
-        title="Table 4. Wall-Clock Runtime, Peak GPU VRAM, and Peak CPU RAM Telemetry",
-        latex_label="tab:runtime_vram",
-    )
-
     # Table 5: Meeko 7-membered ring macrocycle ablation
     abl_json = _safe_read_json(
         out_dir / "exp1_redocking" / "meeko_ablation" / "ablation_result.json"
@@ -1956,6 +1978,47 @@ def run_exp4_aggregation(
     # Publication figures
     fig1_paths = _render_bench_fig1(df1, summary_dir)
     fig2_paths = _render_bench_fig2(oracle_dfs, oracle_scaffolds, summary_dir)
+
+    # Mark exp4_aggregate_and_figures COMPLETED before writing Table 4, JSON & report
+    queue = build_task_queue()
+    exp4_tdef = next(
+        (t for t in queue if t.task_id == "exp4_aggregate_and_figures"), None
+    )
+    if exp4_tdef is not None:
+        exp4_rec = state.ensure_task(exp4_tdef)
+        if exp4_rec.started_at is None:
+            exp4_rec.started_at = _utc_now()
+        exp4_rec.status = "completed"
+        exp4_rec.finished_at = _utc_now()
+        exp4_rec.elapsed_sec = round(max(0.1, time.monotonic() - t_agg0), 2)
+
+    # Table 4: Runtime & VRAM / RAM profile across all tasks
+    t4_rows: list[dict[str, Any]] = []
+    for tdef in queue:
+        rec = state.tasks.get(tdef.task_id)
+        t4_rows.append(
+            {
+                "task_id": tdef.task_id,
+                "experiment": tdef.experiment,
+                "status": rec.status.upper() if rec else "PENDING",
+                "checkpoint_step": (
+                    f"{rec.checkpoint_step}/{rec.target_steps}"
+                    if (rec and rec.checkpoint_step is not None and rec.target_steps)
+                    else ("—" if not rec else rec.checkpoint_step)
+                ),
+                "elapsed_sec": round(rec.elapsed_sec, 1) if rec else 0.0,
+                "peak_vram_mb": rec.peak_vram_mb if rec else None,
+                "peak_ram_mb": rec.peak_ram_mb if rec else None,
+            }
+        )
+    df4 = pd.DataFrame(t4_rows)
+    t4_files = _write_table_trio(
+        df4,
+        summary_dir,
+        "table4_runtime_vram_profile",
+        title="Table 4. Wall-Clock Runtime, Peak GPU VRAM, and Peak CPU RAM Telemetry",
+        latex_label="tab:runtime_vram",
+    )
 
     # Provenance & summary JSON/MD
     hw = detect_hardware()
@@ -2640,11 +2703,12 @@ def run_benchmark_queue(
                     elif tdef.kind == "exp4_aggregate":
                         t0 = time.monotonic()
                         summary = run_exp4_aggregation(
-                            out_dir, state, catalog_path=catalog_path
+                            out_dir,
+                            state,
+                            catalog_path=catalog_path,
+                            exp4_start_monotonic=t0,
                         )
-                        rec.elapsed_sec = round(
-                            rec.elapsed_sec + (time.monotonic() - t0), 2
-                        )
+                        rec.elapsed_sec = round(max(0.1, time.monotonic() - t0), 2)
                         rec.status = "completed"
                         rec.finished_at = _utc_now()
                         rec.metrics = {

@@ -619,3 +619,113 @@ def test_detag_synthon_smiles_and_route_diagram_zero_dummy_atoms(tmp_path: Path)
     assert png_p.is_file() and png_p.stat().st_size > 2000
     svg_txt = svg_p.read_text(encoding="utf-8")
     assert "3*" not in svg_txt and "[3*]" not in svg_txt
+
+
+def test_non_vina_primary_engine_docx_table3_and_fig05_heatmap(tmp_path: Path) -> None:
+    for prim_eid, expected_col, unexpected_dup in (
+        ("unidock_ad4", "AD4", None),
+        ("unidock_vinardo", "Vinardo", "Vinardo"),
+    ):
+        pdir = _make_rich_project(tmp_path / f"proj_{prim_eid}")
+        cfg = StudioConfig.load_yaml(pdir / "run_config.yaml")
+        cfg.docking.primary_engine = prim_eid  # type: ignore[assignment]
+        cfg.stage5.consensus_engines = [
+            "unidock_vina",
+            "unidock_vinardo",
+            "unidock_ad4",
+            "plants_chemplp",
+            "openeye_fred",
+        ]
+        cfg.save_yaml()
+
+        # Patch stage1_validation.json & consensus_docking.csv with all 6 score series
+        val_p = pdir / "stage1_target" / "stage1_validation.json"
+        val_d = json.loads(val_p.read_text(encoding="utf-8"))
+        val_d["primary_engine"] = prim_eid
+        val_d["redock_primary_score"] = -9.4 if prim_eid == "unidock_ad4" else -5.8
+        val_p.write_text(json.dumps(val_d, indent=2), encoding="utf-8")
+
+        cons_p = pdir / "stage5_redock" / "consensus_docking.csv"
+        cdf = pd.read_csv(cons_p)
+        cdf["primary_engine"] = prim_eid
+        cdf["unidock_ad4_score"] = [-9.4, -11.2, -10.8, -10.5][: len(cdf)]
+        cdf["plants_chemplp_score"] = [-84.0, -96.5, -91.2, -89.8][: len(cdf)]
+        cdf["openeye_fred_score"] = [-11.5, -15.1, -14.2, -13.7][: len(cdf)]
+        prim_series = (
+            cdf["unidock_ad4_score"]
+            if prim_eid == "unidock_ad4"
+            else cdf["vinardo_kcal"]
+        )
+        cdf["primary_score"] = prim_series
+        cdf["delta_primary_vs_ref"] = prim_series - float(prim_series.iloc[0])
+        cdf.to_csv(cons_p, index=False)
+
+        cat_p = pdir / "stage5_redock" / "pose_catalog.json"
+        cat_d = json.loads(cat_p.read_text(encoding="utf-8"))
+        cat_d["primary_engine"] = prim_eid
+        for entry in cat_d.get("entries", []):
+            entry["primary_engine"] = prim_eid
+            entry["primary_score"] = -11.0
+        cat_p.write_text(json.dumps(cat_d, indent=2), encoding="utf-8")
+
+        manifest = generate_publication_figures(pdir, render_pymol=False)
+        fig_by_id = {f["id"]: f for f in manifest["figures"]}
+        # Figure 2 caption must reference the active primary engine, not hardcoded Vina
+        fig2_cap = fig_by_id["fig02_gflownet_convergence"]["caption"]
+        assert expected_col in fig2_cap
+        assert (
+            "Top-10 Vina score" not in fig2_cap
+            and "Top-10 Vina affinity" not in fig2_cap
+        )
+        # Figure 5 must render 6-engine heatmap note & valid PNG
+        fig5_cap = fig_by_id["fig05_consensus_docking"]["caption"]
+        assert "column-normalized" in fig5_cap
+        assert (
+            pdir / "stage5_redock" / "figures" / "fig05_consensus_docking.png"
+        ).is_file()
+
+        docx_p, _ = generate_docx_report(pdir)
+        doc = Document(str(docx_p))
+        # Locate consensus leaderboard Table 3 (header starts with Rank, ID)
+        t3_headers = next(
+            [c.text.strip() for c in t.rows[0].cells]
+            for t in doc.tables
+            if len(t.rows) > 0
+            and len(t.rows[0].cells) >= 6
+            and t.rows[0].cells[0].text.strip() == "Rank"
+            and t.rows[0].cells[1].text.strip() == "ID"
+        )
+        assert t3_headers[2] == expected_col
+        assert t3_headers[3] == "ΔRef"
+        assert "Vina" in t3_headers
+        assert "LE(Vina)" in t3_headers
+        assert t3_headers.index("LE(Vina)") == t3_headers.index("Vina") + 1
+        assert t3_headers.count(expected_col) == 1
+        if unexpected_dup is not None:
+            assert t3_headers.count(unexpected_dup) == 1
+
+
+def test_interaction_2d_distance_label_clears_pills_and_heteroatoms() -> None:
+    from rxnforge.reporting.interaction_2d import _box_overlap_area, _place_distance_label
+
+    # Segment from (0, 0) to (0, 2.0) with a heteroatom box near (0, 0.2)
+    # and a residue pill edge right across the midpoint (0, 1.0)
+    pill_boxes = [(-0.5, 0.85, 0.5, 1.25)]
+    atom_boxes = [(-0.15, -0.1, 0.15, 0.35)]
+    coords = np.array([[0.0, 0.0], [0.5, 0.0]], dtype=float)
+    placed: list[tuple[float, float, float, float]] = []
+
+    mx, my, dbox = _place_distance_label(
+        (0.0, 0.0),
+        (0.0, 2.0),
+        pill_boxes,
+        atom_boxes,
+        coords,
+        placed,
+        compact=True,
+    )
+    assert np.isfinite(mx) and np.isfinite(my)
+    for pb in pill_boxes:
+        assert _box_overlap_area(dbox, pb) == 0.0
+    for ab in atom_boxes:
+        assert _box_overlap_area(dbox, ab) == 0.0

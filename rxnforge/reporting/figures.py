@@ -669,10 +669,11 @@ def _make_fig02_convergence(pdir: Path, fig_dir: Path) -> dict[str, Any] | None:
         "title": "Stage 3 GFlowNet Training Convergence",
         "caption": (
             "Stage 3 Trajectory-Balance GFlowNet optimization metrics versus cumulative "
-            "Uni-Dock oracle calls: (A) batch mean and running Top-10 Vina affinity "
-            "benchmarked against the co-crystallized reference, (B) mean QED trajectory, "
-            "(C) scalarized multi-objective reward, and (D) cumulative unique molecules "
-            "and diverse scaffold modes discovered."
+            f"{prim_adapter.display_name} oracle calls: (A) batch mean and running "
+            f"Top-10 {prim_adapter.short_label} score benchmarked against the "
+            "co-crystallized reference, (B) mean QED trajectory, (C) scalarized "
+            "multi-objective reward, and (D) cumulative unique molecules and diverse "
+            "scaffold modes discovered."
         ),
         "files": {k: _rel_to(v, fig_dir) for k, v in files.items()},
     }
@@ -884,6 +885,15 @@ def _make_fig03_chemical_space(pdir: Path, fig_dir: Path) -> dict[str, Any] | No
             label="Co-Crystal Reference",
             zorder=5,
         )
+    x_min_p, x_max_p = float(proj[:, 0].min()), float(proj[:, 0].max())
+    y_min_p, y_max_p = float(proj[:, 1].min()), float(proj[:, 1].max())
+    x_span = max(x_max_p - x_min_p, 1.0)
+    y_span = max(y_max_p - y_min_p, 1.0)
+    x_lim_a = (x_min_p - 0.08 * x_span, x_max_p + 0.08 * x_span)
+    y_lim_a = (y_min_p - 0.10 * y_span, y_max_p + 0.24 * y_span)
+    ax_pca.set_xlim(*x_lim_a)
+    ax_pca.set_ylim(*y_lim_a)
+
     if len(p_top3):
         ax_pca.scatter(
             p_top3[:, 0],
@@ -896,19 +906,36 @@ def _make_fig03_chemical_space(pdir: Path, fig_dir: Path) -> dict[str, Any] | No
             label="Top 3 Nominated Leads",
             zorder=6,
         )
-        x_span = max(float(proj[:, 0].max() - proj[:, 0].min()), 1.0)
-        y_span = max(float(proj[:, 1].max() - proj[:, 1].min()), 1.0)
         star_pts = [
             (float(p_top3[i, 0]), float(p_top3[i, 1])) for i in range(len(p_top3))
         ]
-        offs = _smart_label_offsets(star_pts, x_span, y_span)
+        ref_pts = [(float(p_ref[i, 0]), float(p_ref[i, 1])) for i in range(len(p_ref))]
+        x_lim_span = x_lim_a[1] - x_lim_a[0]
+        y_lim_span = y_lim_a[1] - y_lim_a[0]
+        offs = _smart_label_offsets(
+            star_pts,
+            x_lim_span,
+            y_lim_span,
+            avoid_points=star_pts + ref_pts,
+            xlim=x_lim_a,
+            ylim=y_lim_a,
+        )
+        # Clamp callout positions strictly inside plot margins so titles never clip
+        lx_min = x_lim_a[0] + 0.09 * x_lim_span
+        lx_max = x_lim_a[1] - 0.09 * x_lim_span
+        ly_min = y_lim_a[0] + 0.09 * y_lim_span
+        ly_max = y_lim_a[1] - 0.15 * y_lim_span
         for i, (px, py) in enumerate(star_pts):
             lbl = top3_ids[i] if i < len(top3_ids) else f"Lead {i + 1}"
             ox, oy = offs[i]
+            lx = max(lx_min, min(lx_max, px + ox))
+            ly = max(ly_min, min(ly_max, py + oy))
             ax_pca.annotate(
                 lbl,
                 xy=(px, py),
-                xytext=(px + ox, py + oy),
+                xytext=(lx, ly),
+                ha="center",
+                va="center",
                 fontsize=8.5,
                 fontweight="bold",
                 color="#0f172a",
@@ -1511,16 +1538,64 @@ def _make_fig05_consensus_docking(
     prim_adapter = get_docking_engine(prim_eid)
 
     # Collect all active consensus scoring series dynamically
-    # Each entry: (col_name, label, color, negate_to_magnitude, is_plants_scale)
-    candidate_series: list[tuple[str, str, str, bool, bool]] = [
-        ("vina_kcal", "|Vina| (kcal/mol)", PALETTE["navy"], True, False),
-        ("vinardo_kcal", "|Vinardo| (kcal/mol)", PALETTE["teal"], True, False),
-        ("unidock_ad4_score", "|AD4| (kcal/mol)", PALETTE["sky"], True, False),
-        ("plants_chemplp_score", "|PLANTS CHEMPLP|", PALETTE["purple"], True, True),
-        ("openeye_fred_score", "|FRED Chemgauss4|", PALETTE["crimson"], True, False),
-        ("gnina_cnn_affinity", "GNINA CNNaffinity", PALETTE["amber"], False, False),
+    # Each entry: (col_name, legend_lbl, short_2line_hdr, engine_key, color, neg, plants)
+    candidate_series: list[tuple[str, str, str, str, str, bool, bool]] = [
+        (
+            "vina_kcal",
+            "|Vina| (kcal/mol)",
+            "Vina\n(kcal/mol)",
+            "unidock_vina",
+            PALETTE["navy"],
+            True,
+            False,
+        ),
+        (
+            "vinardo_kcal",
+            "|Vinardo| (kcal/mol)",
+            "Vinardo\n(kcal/mol)",
+            "unidock_vinardo",
+            PALETTE["teal"],
+            True,
+            False,
+        ),
+        (
+            "unidock_ad4_score",
+            "|AD4| (kcal/mol)",
+            "AD4\n(kcal/mol)",
+            "unidock_ad4",
+            PALETTE["sky"],
+            True,
+            False,
+        ),
+        (
+            "plants_chemplp_score",
+            "|PLANTS CHEMPLP|",
+            "PLANTS\n(CHEMPLP)",
+            "plants_chemplp",
+            PALETTE["purple"],
+            True,
+            True,
+        ),
+        (
+            "openeye_fred_score",
+            "|FRED Chemgauss4|",
+            "FRED\n(CG4)",
+            "openeye_fred",
+            PALETTE["crimson"],
+            True,
+            False,
+        ),
+        (
+            "gnina_cnn_affinity",
+            "GNINA CNNaffinity",
+            "GNINA\n(CNNaff)",
+            "gnina",
+            PALETTE["amber"],
+            False,
+            False,
+        ),
     ]
-    active_series: list[tuple[str, str, str, bool, bool]] = [
+    active_series: list[tuple[str, str, str, str, str, bool, bool]] = [
         spec
         for spec in candidate_series
         if spec[0] in sub.columns and sub[spec[0]].notna().any()
@@ -1534,6 +1609,8 @@ def _make_fig05_consensus_docking(
             (
                 "primary_score",
                 f"|{prim_adapter.short_label}|",
+                f"{prim_adapter.short_label}\n({prim_adapter.score_unit})",
+                prim_eid,
                 PALETTE["navy"],
                 True,
                 prim_eid == "plants_chemplp",
@@ -1541,101 +1618,219 @@ def _make_fig05_consensus_docking(
         ]
 
     apply_pub_style()
-    fig = plt.figure(figsize=(15.4, 5.9))
-    gs = gridspec.GridSpec(1, 3, width_ratios=[1.30, 1.15, 1.0], wspace=0.33, figure=fig)
-
-    # Panel A: Multi-Engine Grouped Horizontal Bars (Safeguard #3: scale-safe)
-    ax = fig.add_subplot(gs[0])
-    _panel_tag(ax, "A", x=-0.18, y=1.04)
-    sub_rev = sub.iloc[::-1].reset_index(drop=True)
-    y = np.arange(len(sub_rev))
-    n_series = max(1, len(active_series))
-    bh = min(0.28, 0.78 / n_series)
-    offsets = np.linspace(-(n_series - 1) * bh / 2, (n_series - 1) * bh / 2, n_series)
-
-    # Detect mixed score scales (e.g., PLANTS ~60-120 alongside Vina/FRED/GNINA ~5-15)
-    series_mags: list[np.ndarray] = []
-    series_raws: list[np.ndarray] = []
-    max_per_series: list[float] = []
-    med_per_series: list[float] = []
-    for col_name, _, _, negate, _ in active_series:
-        raw_arr = sub_rev[col_name].to_numpy(dtype=float)
-        mag_arr = np.where(np.isfinite(raw_arr), (-raw_arr if negate else raw_arr), 0.0)
-        mag_arr = np.maximum(mag_arr, 0.0)
-        series_raws.append(raw_arr)
-        series_mags.append(mag_arr)
-        pos_vals = mag_arr[mag_arr > 0]
-        max_per_series.append(float(np.max(pos_vals)) if len(pos_vals) else 1.0)
-        med_per_series.append(float(np.median(pos_vals)) if len(pos_vals) else 1.0)
-
-    has_plants = any(spec[4] for spec in active_series)
-    scale_ratio = (
-        max(max_per_series) / max(min(med_per_series), 1e-3)
-        if len(max_per_series) > 1
-        else 1.0
+    use_heatmap = len(active_series) >= 4
+    fig = plt.figure(figsize=(17.0, 6.5))
+    gs = gridspec.GridSpec(
+        1, 3, width_ratios=[1.42, 1.12, 1.05], wspace=0.48, figure=fig
     )
-    use_normalized = len(active_series) > 1 and (has_plants or scale_ratio > 2.5)
 
-    for s_i, (_col_name, lbl, col_hex, _, _) in enumerate(active_series):
-        mag_arr = series_mags[s_i]
-        raw_arr = series_raws[s_i]
-        denom = max(max_per_series[s_i], 1e-6)
-        bar_vals = (100.0 * mag_arr / denom) if use_normalized else mag_arr
-        ax.barh(
-            y + offsets[s_i],
-            bar_vals,
-            height=bh,
-            color=col_hex,
-            label=lbl,
+    # Panel A: Annotated Heatmap Matrix (4+ engines) or Grouped Bars (<=3 engines)
+    ax = fig.add_subplot(gs[0])
+    _panel_tag(ax, "A", x=-0.18, y=1.10)
+
+    def _row_labels(frame: pd.DataFrame) -> list[str]:
+        out_lbls: list[str] = []
+        for _, r in frame.iterrows():
+            pb_mark = (
+                " ✓"
+                if r.get("posebusters_pass") is True
+                else (" ✗" if r.get("posebusters_pass") is False else "")
+            )
+            tag = (
+                f"{r['mol_id']} (REF)"
+                if bool(r.get("is_reference", False))
+                else str(r["mol_id"])
+            )
+            out_lbls.append(f"{tag}{pb_mark}")
+        return out_lbls
+
+    use_normalized = False
+    if use_heatmap:
+        n_rows = len(sub)
+        n_cols = len(active_series)
+        raw_mat = np.full((n_rows, n_cols), np.nan, dtype=float)
+        norm_mat = np.full((n_rows, n_cols), np.nan, dtype=float)
+        prim_col_idx: int | None = None
+        col_headers: list[str] = []
+
+        for c_i, (col_name, _, hdr_2l, eng_key, _, negate, _) in enumerate(active_series):
+            raw_arr = sub[col_name].to_numpy(dtype=float)
+            mag_arr = np.where(
+                np.isfinite(raw_arr), (-raw_arr if negate else raw_arr), np.nan
+            )
+            mag_arr = np.where(np.isfinite(mag_arr), np.maximum(mag_arr, 0.0), np.nan)
+            pos_vals = mag_arr[np.isfinite(mag_arr) & (mag_arr > 0)]
+            col_max = float(np.max(pos_vals)) if len(pos_vals) else 1.0
+            raw_mat[:, c_i] = raw_arr
+            norm_mat[:, c_i] = np.where(
+                np.isfinite(mag_arr), 100.0 * mag_arr / max(col_max, 1e-6), np.nan
+            )
+            if eng_key == prim_eid:
+                prim_col_idx = c_i
+                col_headers.append(f"★ {hdr_2l}")
+            else:
+                col_headers.append(hdr_2l)
+
+        cmap_hm = plt.get_cmap("YlGnBu").copy()
+        cmap_hm.set_bad("#f1f5f9")
+        im_hm = ax.imshow(
+            norm_mat,
+            cmap=cmap_hm,
+            vmin=45.0,
+            vmax=100.0,
+            aspect="auto",
+            interpolation="nearest",
         )
-        if use_normalized:
-            for row_j, (bv, rv) in enumerate(zip(bar_vals, raw_arr, strict=False)):
+        # Crisp white cell separators
+        ax.set_xticks(np.arange(-0.5, n_cols, 1), minor=True)
+        ax.set_yticks(np.arange(-0.5, n_rows, 1), minor=True)
+        ax.grid(which="minor", color="#ffffff", linestyle="-", linewidth=1.6)
+        ax.tick_params(which="minor", bottom=False, left=False)
+        ax.grid(which="major", visible=False)
+
+        for r_i in range(n_rows):
+            is_ref_r = bool(sub.iloc[r_i].get("is_reference", False))
+            for c_i in range(n_cols):
+                rv = raw_mat[r_i, c_i]
+                nv = norm_mat[r_i, c_i]
                 if np.isfinite(rv):
+                    txt_col = "#ffffff" if (np.isfinite(nv) and nv >= 78.0) else "#0f172a"
                     ax.text(
-                        bv + 1.4,
-                        y[row_j] + offsets[s_i],
+                        c_i,
+                        r_i,
                         f"{rv:.1f}",
+                        ha="center",
                         va="center",
-                        ha="left",
-                        fontsize=6.5,
-                        color="#1e293b",
+                        fontsize=7.6,
+                        fontweight=(
+                            "bold" if (c_i == prim_col_idx or is_ref_r) else "medium"
+                        ),
+                        color=txt_col,
+                    )
+                else:
+                    ax.text(
+                        c_i,
+                        r_i,
+                        "—",
+                        ha="center",
+                        va="center",
+                        fontsize=7.5,
+                        color="#94a3b8",
                     )
 
-    y_labels = []
-    for _, r in sub_rev.iterrows():
-        pb_mark = (
-            " ✓"
-            if r.get("posebusters_pass") is True
-            else (" ✗" if r.get("posebusters_pass") is False else "")
+        # Subtle highlight frame around the active primary oracle column
+        if prim_col_idx is not None:
+            rect = mpatches.Rectangle(
+                (prim_col_idx - 0.49, -0.49),
+                0.98,
+                n_rows - 0.02,
+                fill=False,
+                edgecolor=PALETTE["amber"],
+                linewidth=2.0,
+                zorder=5,
+            )
+            ax.add_patch(rect)
+
+        ax.set_xticks(np.arange(n_cols))
+        ax.set_xticklabels(col_headers, fontsize=7.5, ha="center")
+        if prim_col_idx is not None:
+            ax.get_xticklabels()[prim_col_idx].set_fontweight("bold")
+            ax.get_xticklabels()[prim_col_idx].set_color("#0f172a")
+        ax.set_yticks(np.arange(n_rows))
+        ax.set_yticklabels(_row_labels(sub), fontsize=7.9)
+        for sp in ("top", "right", "bottom", "left"):
+            ax.spines[sp].set_visible(True)
+            ax.spines[sp].set_color("#cbd5e1")
+            ax.spines[sp].set_linewidth(0.8)
+        ax.set_title("Multi-Engine Consensus & PoseBusters QC", pad=10)
+        cb_hm = fig.colorbar(
+            im_hm, ax=ax, orientation="horizontal", pad=0.17, fraction=0.048, aspect=26
         )
-        tag = (
-            f"{r['mol_id']} (REF)"
-            if bool(r.get("is_reference", False))
-            else str(r["mol_id"])
+        cb_hm.set_label(
+            "Relative Score (% of Best per Engine; raw scores shown; ★ = Primary)",
+            fontsize=7.5,
         )
-        y_labels.append(f"{tag}{pb_mark}")
-    ax.set_yticks(y)
-    ax.set_yticklabels(y_labels, fontsize=8.0)
-    if use_normalized:
-        ax.set_xlim(0.0, 124.0)
-        ax.set_xlabel("Relative Score (% of Best per Engine; raw scores labeled)")
+        cb_hm.ax.tick_params(labelsize=7.2)
     else:
-        ax.set_xlabel("Favorable Score Magnitude (Higher = Stronger)")
-    ax.set_title("Multi-Engine Consensus & PoseBusters QC")
-    ax.grid(True, axis="x", alpha=0.5)
-    ax.legend(
-        loc="upper center",
-        bbox_to_anchor=(0.48, -0.17),
-        ncol=min(3, len(active_series)),
-        fontsize=7.3,
-        columnspacing=0.8,
-        handlelength=1.3,
-        frameon=True,
-    )
+        sub_rev = sub.iloc[::-1].reset_index(drop=True)
+        y = np.arange(len(sub_rev))
+        n_series = max(1, len(active_series))
+        bh = min(0.28, 0.78 / n_series)
+        offsets = np.linspace(
+            -(n_series - 1) * bh / 2, (n_series - 1) * bh / 2, n_series
+        )
+
+        series_mags: list[np.ndarray] = []
+        series_raws: list[np.ndarray] = []
+        max_per_series: list[float] = []
+        med_per_series: list[float] = []
+        for col_name, _, _, _, _, negate, _ in active_series:
+            raw_arr = sub_rev[col_name].to_numpy(dtype=float)
+            mag_arr = np.where(
+                np.isfinite(raw_arr), (-raw_arr if negate else raw_arr), 0.0
+            )
+            mag_arr = np.maximum(mag_arr, 0.0)
+            series_raws.append(raw_arr)
+            series_mags.append(mag_arr)
+            pos_vals = mag_arr[mag_arr > 0]
+            max_per_series.append(float(np.max(pos_vals)) if len(pos_vals) else 1.0)
+            med_per_series.append(float(np.median(pos_vals)) if len(pos_vals) else 1.0)
+
+        has_plants = any(spec[6] for spec in active_series)
+        scale_ratio = (
+            max(max_per_series) / max(min(med_per_series), 1e-3)
+            if len(max_per_series) > 1
+            else 1.0
+        )
+        use_normalized = len(active_series) > 1 and (has_plants or scale_ratio > 2.5)
+
+        for s_i, (_col_name, lbl, _, _, col_hex, _, _) in enumerate(active_series):
+            mag_arr = series_mags[s_i]
+            raw_arr = series_raws[s_i]
+            denom = max(max_per_series[s_i], 1e-6)
+            bar_vals = (100.0 * mag_arr / denom) if use_normalized else mag_arr
+            ax.barh(
+                y + offsets[s_i],
+                bar_vals,
+                height=bh,
+                color=col_hex,
+                label=lbl,
+            )
+            if use_normalized:
+                for row_j, (bv, rv) in enumerate(zip(bar_vals, raw_arr, strict=False)):
+                    if np.isfinite(rv):
+                        ax.text(
+                            bv + 1.4,
+                            y[row_j] + offsets[s_i],
+                            f"{rv:.1f}",
+                            va="center",
+                            ha="left",
+                            fontsize=6.8,
+                            color="#1e293b",
+                        )
+
+        ax.set_yticks(y)
+        ax.set_yticklabels(_row_labels(sub_rev), fontsize=8.0)
+        if use_normalized:
+            ax.set_xlim(0.0, 124.0)
+            ax.set_xlabel("Relative Score (% of Best per Engine; raw scores labeled)")
+        else:
+            ax.set_xlabel("Favorable Score Magnitude (Higher = Stronger)")
+        ax.set_title("Multi-Engine Consensus & PoseBusters QC", pad=10)
+        ax.grid(True, axis="x", alpha=0.5)
+        ax.legend(
+            loc="upper center",
+            bbox_to_anchor=(0.48, -0.17),
+            ncol=min(3, len(active_series)),
+            fontsize=7.3,
+            columnspacing=0.8,
+            handlelength=1.3,
+            frameon=True,
+        )
 
     # Panel B: Quadrant scatter (Primary Engine vs. GNINA CNNscore or Orthogonal Engine)
     ax = fig.add_subplot(gs[1])
-    _panel_tag(ax, "B", x=-0.14, y=1.04)
+    _panel_tag(ax, "B", x=-0.16, y=1.10)
     prim_col = (
         "primary_score"
         if ("primary_score" in sub.columns and sub["primary_score"].notna().any())
@@ -1681,8 +1876,8 @@ def _make_fig05_consensus_docking(
             alpha=0.9,
             zorder=4,
         )
-        cb = fig.colorbar(sc, ax=ax, pad=0.02, fraction=0.048)
-        cb.set_label("Pose Consensus RMSD (Å)", fontsize=8.0)
+        cb = fig.colorbar(sc, ax=ax, pad=0.03, fraction=0.046)
+        cb.set_label("Pose Consensus RMSD (Å)", fontsize=8.0, labelpad=6)
 
         # Reference crosshairs
         ref_b = (
@@ -1757,12 +1952,12 @@ def _make_fig05_consensus_docking(
     prim_x_unit = f" ({prim_adapter.score_unit}, right = stronger)"
     ax.set_xlabel(f"{prim_adapter.display_name}{prim_x_unit}")
     ax.set_ylabel(y_lbl)
-    ax.set_title("Orthogonal Rescoring Quadrant (Size = QED)")
+    ax.set_title("Orthogonal Rescoring Quadrant (Size = QED)", pad=10)
     ax.grid(True, alpha=0.5)
 
     # Panel C: Binding-Mode Energy Funnel (Modes 1–N for primary engine)
     ax = fig.add_subplot(gs[2])
-    _panel_tag(ax, "C", x=-0.16, y=1.04)
+    _panel_tag(ax, "C", x=-0.18, y=1.10)
     entries = {e["mol_id"]: e for e in catalog.get("entries", []) if e.get("mol_id")}
     plot_ids: list[tuple[str, bool]] = []
     if not ref_df.empty:
@@ -1804,18 +1999,24 @@ def _make_fig05_consensus_docking(
         if prim_adapter.is_kcal_energy
         else f"{prim_adapter.display_name} Score"
     )
-    ax.set_title("Binding-Mode Energy Funnel")
+    ax.set_title("Binding-Mode Energy Funnel", pad=10)
     ax.grid(True, alpha=0.5)
     ax.legend(loc="best", fontsize=7.8)
 
-    fig.subplots_adjust(bottom=0.21)
+    fig.subplots_adjust(left=0.09, right=0.98, top=0.84, bottom=0.19)
     files = _save_pub_figure(fig, fig_dir / "fig05_consensus_docking")
     series_names_txt = ", ".join(s[1] for s in active_series)
     norm_note = (
-        " Bars are normalized to 0–100% per engine to preserve readability across "
-        "heterogeneous scoring scales, with exact raw scores annotated on every bar."
-        if use_normalized
-        else ""
+        " Cells are shaded by column-normalized relative score (normalized to 0–100% "
+        "of best per engine) with exact raw scores centered in every cell (★ denotes "
+        "the active primary oracle)."
+        if use_heatmap
+        else (
+            " Bars are normalized to 0–100% per engine to preserve readability across "
+            "heterogeneous scoring scales, with exact raw scores annotated on every bar."
+            if use_normalized
+            else ""
+        )
     )
     return {
         "id": "fig05_consensus_docking",
@@ -2007,15 +2208,36 @@ def _resolve_entry_sdf(
             p = (pdir / ref_rel) if not Path(ref_rel).is_absolute() else Path(ref_rel)
             if p.is_file():
                 return p
-    p1 = pdir / "stage5_redock" / "poses_vina" / f"{mid}.sdf"
-    if p1.is_file():
-        return p1
+    prim_eid = normalize_engine_id(
+        entry.get("primary_engine") or catalog.get("primary_engine") or "unidock_vina"
+    )
+    cand_dirs = []
+    if prim_eid == "unidock_vina":
+        cand_dirs.append(pdir / "stage5_redock" / "poses_vina" / f"{mid}.sdf")
+    elif prim_eid == "unidock_vinardo":
+        cand_dirs.append(pdir / "stage5_redock" / "poses_vinardo" / f"{mid}.sdf")
+    else:
+        cand_dirs.append(pdir / "stage5_redock" / f"poses_{prim_eid}" / f"{mid}.sdf")
+    cand_dirs.append(pdir / "stage5_redock" / "poses_vina" / f"{mid}.sdf")
+    for p in cand_dirs:
+        if p.is_file():
+            return p
     return None
 
 
-def _entry_subtitle(entry: dict[str, Any]) -> str:
+def _entry_subtitle(entry: dict[str, Any], catalog: dict[str, Any] | None = None) -> str:
+    prim_eid = normalize_engine_id(
+        entry.get("primary_engine")
+        or ((catalog or {}).get("primary_engine"))
+        or "unidock_vina"
+    )
+    prim_adapter = get_docking_engine(prim_eid)
+    unit_sfx = " kcal/mol" if prim_adapter.is_kcal_energy else ""
     parts = []
-    if entry.get("vina_kcal") is not None:
+    p_sc = entry.get("primary_score")
+    if p_sc is not None:
+        parts.append(f"{prim_adapter.short_label}: {float(p_sc):.2f}{unit_sfx}")
+    elif entry.get("vina_kcal") is not None:
         parts.append(f"Vina: {float(entry['vina_kcal']):.2f} kcal/mol")
     if entry.get("gnina_cnn_affinity") is not None:
         parts.append(f"CNNaff: {float(entry['gnina_cnn_affinity']):.2f}")
@@ -2046,7 +2268,7 @@ def _make_fig07_2d_interactions(
             else f"Rank #{entry.get('consensus_rank', '—')}"
         )
         title = f"{mid} ({role})"
-        subtitle = _entry_subtitle(entry)
+        subtitle = _entry_subtitle(entry, catalog)
         try:
             out_files = render_2d_interaction_diagram(
                 sdf,
@@ -2079,7 +2301,7 @@ def _make_fig07_2d_interactions(
                 "ligand_sdf": str(sdf),
                 "interactions_3d": e.get("interactions_3d") or [],
                 "title": f"{e['mol_id']} ({role})",
-                "subtitle": _entry_subtitle(e),
+                "subtitle": _entry_subtitle(e, catalog),
             }
         )
 
@@ -2207,8 +2429,19 @@ def _make_fig08_synthesis_routes(
 
         rxns = str(entry.get("reactions") or "N/A")
         bbs = str(entry.get("building_block_ids") or "N/A")
-        vina_v = entry.get("vina_kcal")
-        vina_txt = f"{float(vina_v):.2f}" if vina_v is not None else "—"
+        prim_eid_f8 = normalize_engine_id(
+            entry.get("primary_engine")
+            or catalog.get("primary_engine")
+            or "unidock_vina"
+        )
+        prim_ad_f8 = get_docking_engine(prim_eid_f8)
+        unit_f8 = " kcal/mol" if prim_ad_f8.is_kcal_energy else ""
+        sc_v = (
+            entry.get("primary_score")
+            if entry.get("primary_score") is not None
+            else entry.get("vina_kcal")
+        )
+        sc_txt = f"{float(sc_v):.2f}" if sc_v is not None else "—"
         qed_v = entry.get("qed")
         qed_txt = f"{float(qed_v):.3f}" if qed_v is not None else "—"
         r_steps = entry.get("route_steps")
@@ -2222,7 +2455,7 @@ def _make_fig08_synthesis_routes(
         )
         header = (
             f"{letters[idx]}.  Rank #{entry.get('consensus_rank', idx + 1)} — {mid}  |  "
-            f"Vina: {vina_txt} kcal/mol  |  QED: {qed_txt}"
+            f"{prim_ad_f8.short_label}: {sc_txt}{unit_f8}  |  QED: {qed_txt}"
             + (f"  |  {az_txt}" if az_txt else "")
         )
         sub = f"Reactions ({step_txt}): {rxns}   •   Building Blocks: {bbs}"
