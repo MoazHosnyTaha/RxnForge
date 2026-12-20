@@ -31,13 +31,17 @@ import os
 import re
 import shutil
 import sys
+import time
 import zipfile
 from datetime import datetime, timezone
+from http.client import RemoteDisconnected
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pandas as pd
 import requests
+from urllib3.exceptions import ProtocolError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -836,65 +840,239 @@ def _resolve_zenodo_token(token_file: Path | None) -> str | None:
     return None
 
 
+def _md5_file(path: Path) -> str:
+    h = hashlib.md5()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _normalize_md5(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    return s[4:] if s.startswith("md5:") else s
+
+
 def upload_zenodo_draft(
     upload_files: list[Path],
     meta_payload: dict[str, Any],
     token: str,
+    *,
+    deposition_id: int | str | None = None,
+    max_retries: int = 4,
 ) -> dict[str, Any]:
-    """Create a Zenodo DRAFT deposition, upload files via multipart POST, PUT metadata."""
+    """Create or resume a Zenodo DRAFT deposition via streaming Bucket PUT.
+
+    Stops strictly before publishing so the user can visually inspect the draft
+    and pre-reserved DOI on Zenodo.
+    """
     base_headers = {
         "Authorization": f"Bearer {token}",
         "User-Agent": f"RxnForge-Dataset/{RXNFORGE_VERSION}",
     }
-
-    # 1. Create empty draft deposition
-    r_create = requests.post(
-        ZENODO_DEPOSITIONS_API,
-        json={},
-        headers=base_headers,
-        timeout=60,
+    retry_excs = (
+        requests.exceptions.ConnectionError,
+        requests.exceptions.Timeout,
+        requests.exceptions.ChunkedEncodingError,
+        ProtocolError,
+        RemoteDisconnected,
     )
-    if r_create.status_code not in (200, 201):
-        raise RuntimeError(
-            f"Zenodo draft creation failed (HTTP {r_create.status_code}): "
-            f"{r_create.text[:800]}"
-        )
-    dep = r_create.json()
-    dep_id = dep["id"]
-    files_url = f"{ZENODO_DEPOSITIONS_API}/{dep_id}/files"
 
-    # 2. Upload each file via plain multipart POST (no JSON Content-Type header)
-    uploaded: list[dict[str, Any]] = []
-    for fp in upload_files:
-        with fp.open("rb") as fh:
-            r_up = requests.post(
-                files_url,
-                headers=base_headers,
-                data={"name": fp.name},
-                files={"file": (fp.name, fh)},
-                timeout=600,
+    # 1. Create a new empty draft OR load an existing draft for resume
+    existing_files: dict[str, dict[str, Any]] = {}
+    if deposition_id is not None:
+        dep_url = f"{ZENODO_DEPOSITIONS_API}/{deposition_id}"
+        print(
+            f"[Zenodo] Resuming existing draft deposition {deposition_id}...",
+            file=sys.stderr,
+            flush=True,
+        )
+        r_dep = requests.get(dep_url, headers=base_headers, timeout=(30, 60))
+        if r_dep.status_code != 200:
+            raise RuntimeError(
+                f"Failed to fetch Zenodo draft {deposition_id} "
+                f"(HTTP {r_dep.status_code}): {r_dep.text[:800]}"
             )
+        dep = r_dep.json()
+        if dep.get("submitted"):
+            raise RuntimeError(
+                f"Zenodo deposition {deposition_id} is already published "
+                "(cannot upload files)."
+            )
+        for item in dep.get("files") or []:
+            fname = str(item.get("filename") or item.get("key") or "")
+            if fname:
+                existing_files[fname] = {
+                    "filesize": item.get("filesize", item.get("size")),
+                    "checksum": _normalize_md5(item.get("checksum")),
+                }
+    else:
+        r_create: requests.Response | None = None
+        for attempt in range(max_retries):
+            try:
+                r_create = requests.post(
+                    ZENODO_DEPOSITIONS_API,
+                    json={},
+                    headers=base_headers,
+                    timeout=(30, 60),
+                )
+                if r_create.status_code >= 500 or r_create.status_code == 429:
+                    raise requests.exceptions.ConnectionError(
+                        f"HTTP {r_create.status_code}: {r_create.text[:300]}"
+                    )
+                break
+            except retry_excs as exc:
+                if attempt + 1 >= max_retries:
+                    raise RuntimeError(
+                        f"Zenodo draft creation failed after {max_retries} attempts: "
+                        f"{exc}"
+                    ) from exc
+                wait_s = 2.0 * (2**attempt)
+                print(
+                    f"[Zenodo] Draft create attempt {attempt + 1}/{max_retries} "
+                    f"failed ({exc}); retrying in {wait_s:.0f}s...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                time.sleep(wait_s)
+        assert r_create is not None
+        if r_create.status_code not in (200, 201):
+            raise RuntimeError(
+                f"Zenodo draft creation failed (HTTP {r_create.status_code}): "
+                f"{r_create.text[:800]}"
+            )
+        dep = r_create.json()
+        print(
+            f"[Zenodo] Created draft deposition {dep['id']} "
+            f"(resume with --deposition-id {dep['id']} if interrupted)",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    dep_id = dep["id"]
+    bucket_url = str((dep.get("links") or {}).get("bucket") or "").strip()
+    files_url = f"{ZENODO_DEPOSITIONS_API}/{dep_id}/files"
+    mode_lbl = "Bucket PUT" if bucket_url else "Legacy POST"
+
+    # 2. Stream-upload each file via Bucket PUT (with retry + resume skip)
+    uploaded: list[dict[str, Any]] = []
+    n_files = len(upload_files)
+    for idx, fp in enumerate(upload_files, start=1):
+        fsize = fp.stat().st_size
+        size_mb = fsize / (1024 * 1024)
+        local_md5 = _md5_file(fp)
+
+        prev = existing_files.get(fp.name)
+        if prev is not None and (
+            (prev.get("checksum") and prev["checksum"] == local_md5)
+            or (not prev.get("checksum") and prev.get("filesize") == fsize)
+        ):
+            print(
+                f"[Zenodo] [{idx}/{n_files}] Skipping {fp.name} "
+                f"({size_mb:.2f} MB) — already uploaded (MD5 match)",
+                file=sys.stderr,
+                flush=True,
+            )
+            uploaded.append(
+                {
+                    "filename": fp.name,
+                    "filesize": fsize,
+                    "checksum": prev.get("checksum") or local_md5,
+                    "skipped_existing": True,
+                }
+            )
+            continue
+
+        print(
+            f"[Zenodo] [{idx}/{n_files}] Uploading {fp.name} "
+            f"({size_mb:.2f} MB) via {mode_lbl}...",
+            file=sys.stderr,
+            flush=True,
+        )
+        r_up: requests.Response | None = None
+        for attempt in range(max_retries):
+            req_headers = dict(base_headers)
+            if attempt >= 1:
+                req_headers["Connection"] = "close"
+            try:
+                with fp.open("rb") as fh:
+                    if bucket_url:
+                        put_url = f"{bucket_url.rstrip('/')}/{quote(fp.name)}"
+                        r_up = requests.put(
+                            put_url,
+                            data=fh,
+                            headers=req_headers,
+                            timeout=(30, 300),
+                        )
+                    else:
+                        r_up = requests.post(
+                            files_url,
+                            headers=req_headers,
+                            data={"name": fp.name},
+                            files={"file": (fp.name, fh)},
+                            timeout=(30, 300),
+                        )
+                if r_up.status_code >= 500 or r_up.status_code == 429:
+                    raise requests.exceptions.ConnectionError(
+                        f"HTTP {r_up.status_code}: {r_up.text[:300]}"
+                    )
+                break
+            except retry_excs as exc:
+                if attempt + 1 >= max_retries:
+                    raise RuntimeError(
+                        f"Zenodo file upload failed for {fp.name} after "
+                        f"{max_retries} attempts (resume with "
+                        f"--deposition-id {dep_id}): {exc}"
+                    ) from exc
+                wait_s = 2.0 * (2**attempt)
+                print(
+                    f"[Zenodo]   Retry {attempt + 1}/{max_retries - 1} for "
+                    f"{fp.name} after {type(exc).__name__}; waiting {wait_s:.0f}s...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                time.sleep(wait_s)
+
+        assert r_up is not None
         if r_up.status_code not in (200, 201):
             raise RuntimeError(
                 f"Zenodo file upload failed for {fp.name} "
-                f"(HTTP {r_up.status_code}): {r_up.text[:800]}"
+                f"(HTTP {r_up.status_code}; resume with "
+                f"--deposition-id {dep_id}): {r_up.text[:800]}"
             )
         up_json = r_up.json()
         uploaded.append(
             {
                 "filename": fp.name,
-                "filesize": up_json.get("filesize", fp.stat().st_size),
-                "checksum": up_json.get("checksum"),
+                "filesize": up_json.get("size", up_json.get("filesize", fsize)),
+                "checksum": _normalize_md5(up_json.get("checksum")) or local_md5,
             }
         )
 
     # 3. PUT metadata with prereserve_doi=True (and STOP before publishing)
-    r_meta = requests.put(
-        f"{ZENODO_DEPOSITIONS_API}/{dep_id}",
-        json=meta_payload,
-        headers=base_headers,
-        timeout=60,
-    )
+    r_meta: requests.Response | None = None
+    for attempt in range(max_retries):
+        try:
+            r_meta = requests.put(
+                f"{ZENODO_DEPOSITIONS_API}/{dep_id}",
+                json=meta_payload,
+                headers=base_headers,
+                timeout=(30, 60),
+            )
+            if r_meta.status_code >= 500 or r_meta.status_code == 429:
+                raise requests.exceptions.ConnectionError(
+                    f"HTTP {r_meta.status_code}: {r_meta.text[:300]}"
+                )
+            break
+        except retry_excs as exc:
+            if attempt + 1 >= max_retries:
+                raise RuntimeError(
+                    f"Zenodo metadata PUT failed after {max_retries} attempts "
+                    f"(resume with --deposition-id {dep_id}): {exc}"
+                ) from exc
+            wait_s = 2.0 * (2**attempt)
+            time.sleep(wait_s)
+    assert r_meta is not None
     if r_meta.status_code not in (200, 201):
         raise RuntimeError(
             f"Zenodo metadata PUT failed (HTTP {r_meta.status_code}): "
@@ -907,6 +1085,12 @@ def upload_zenodo_draft(
         links.get("html")
         or links.get("self_html")
         or f"https://zenodo.org/uploads/{dep_id}"
+    )
+    print(
+        f"[Zenodo] Draft ready (UNPUBLISHED): {draft_url} | "
+        f"Pre-reserved DOI: {preres.get('doi')}",
+        file=sys.stderr,
+        flush=True,
     )
     return {
         "deposition_id": dep_id,
@@ -927,140 +1111,196 @@ def package_dataset(
     extra_forbidden: list[str] | None = None,
     upload_draft: bool = False,
     token_file: Path | None = None,
+    deposition_id: int | str | None = None,
 ) -> dict[str, Any]:
     """Build sanitized bundle, run strict audit, and optionally upload Zenodo draft."""
     bdir = benchmark_dir.resolve()
     out_dir = bundle_dir.resolve()
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     meta_dir = out_dir / "metadata_do_not_upload"
-    meta_dir.mkdir(parents=True, exist_ok=True)
-
-    sanitizer = PathSanitizer(bdir, REPO_ROOT)
-    sum_dir = bdir / "summary"
-
-    # 1. Sanitized benchmark_summary.json & benchmark_report.md
-    raw_summary = json.loads(
-        (sum_dir / "benchmark_summary.json").read_text(encoding="utf-8")
-    )
-    clean_summary = sanitizer.sanitize_benchmark_summary(raw_summary)
-    (out_dir / "benchmark_summary.json").write_text(
-        json.dumps(clean_summary, indent=2) + "\n", encoding="utf-8"
-    )
-    rep_txt = (sum_dir / "benchmark_report.md").read_text(encoding="utf-8")
-    (out_dir / "benchmark_report.md").write_text(
-        sanitizer.sanitize_text(rep_txt), encoding="utf-8"
-    )
-
-    # 2. Top-level previewable CSV tables & PNG figures
-    top_copy_specs = [
-        ("table1_redocking_5engines.csv", "Exp 1 five-engine redocking table (CSV)"),
-        ("table2_denovo_case_studies.csv", "Exp 2 CDK2 & BRD4 case studies table (CSV)"),
-        ("table3_oracle_comparison.csv", "Exp 3 pluggable-oracle ablation table (CSV)"),
-        ("table4_runtime_vram_profile.csv", "Exp 4 runtime, VRAM & RAM telemetry (CSV)"),
-        (
-            "table5_meeko_macrocycle_ablation.csv",
-            "Exp 1B Meeko 7-membered ring ablation (CSV)",
-        ),
-        (
-            "bench_fig1_5engine_redocking.png",
-            "Benchmark Figure 1: 5-engine redocking accuracy & runtime (600 DPI PNG)",
-        ),
-        (
-            "bench_fig2_oracle_cross_docking.png",
-            "Benchmark Figure 2: Cross-docking distributions, Spearman & scaffolds (PNG)",
-        ),
-    ]
-    for fname, _ in top_copy_specs:
-        src = sum_dir / fname
-        if src.suffix.lower() in TEXT_SUFFIXES:
-            txt = src.read_text(encoding="utf-8", errors="replace")
-            (out_dir / fname).write_text(sanitizer.sanitize_text(txt), encoding="utf-8")
-        else:
-            shutil.copyfile(src, out_dir / fname)
-
-    # 3. Organized ZIP archives
-    _build_summary_all_formats_zip(
-        bdir, out_dir / "summary_all_formats.zip", clean_summary, sanitizer
-    )
-    _build_exp1_zip(bdir, out_dir / "exp1_redocking_5engines.zip", sanitizer)
-
-    for camp_name in EXP2_CAMPAIGNS:
-        camp_dir = bdir / "exp2_denovo" / camp_name
-        with zipfile.ZipFile(
-            out_dir / f"{camp_name}.zip", "w", compression=zipfile.ZIP_DEFLATED
-        ) as zf:
-            _add_campaign_to_zip(zf, camp_dir, f"{camp_name}/", sanitizer)
-
-    with zipfile.ZipFile(
-        out_dir / "exp3_oracle_ablation_1ke6.zip",
-        "w",
-        compression=zipfile.ZIP_DEFLATED,
-    ) as zf:
-        for camp_name in EXP3_CAMPAIGNS:
-            camp_dir = bdir / "exp3_oracles" / camp_name
-            _add_campaign_to_zip(zf, camp_dir, f"{camp_name}/", sanitizer)
-
-    # 4. README_DATASET.md & SHA256SUMS.txt
-    telemetry = _compute_telemetry_totals(bdir)
-    ordered_manifest: list[tuple[str, str]] = [
-        ("README_DATASET.md", "Dataset overview, provenance, manifest & reproduction"),
-        ("benchmark_report.md", "Complete Markdown benchmark summary report (v1.0.1)"),
-        (
-            "benchmark_summary.json",
-            "Sanitized provenance, hardware, engine & catalog metadata",
-        ),
-        *top_copy_specs,
-        (
-            "summary_all_formats.zip",
-            "All summary tables (CSV/MD/LaTeX .tex) & benchmark figures (PNG/SVG/PDF)",
-        ),
-        (
-            "exp1_redocking_5engines.zip",
-            "Exp 1 five-target × five-engine redocking inputs/metrics & Meeko ablation",
-        ),
-        (
-            "exp2_cdk2_1ke6_full.zip",
-            "Exp 2 CDK2 (1KE6) 750-step campaign outputs, leads, Figures 1–8 & reports",
-        ),
-        (
-            "exp2_brd4_3mxf_full.zip",
-            "Exp 2 BRD4 BD1 (3MXF) 750-step campaign outputs, leads, Figures & reports",
-        ),
-        (
-            "exp3_oracle_ablation_1ke6.zip",
-            "Exp 3 CDK2 (1KE6) Vina/Vinardo/AD4 oracle ablation outputs, leads & reports",
-        ),
-    ]
-    # Write preliminary README_DATASET.md (placeholder size 0.01 MB for self row)
-    pre_entries = [
-        (
-            fname,
-            desc,
-            (out_dir / fname).stat().st_size if (out_dir / fname).is_file() else 8192,
-        )
-        for fname, desc in ordered_manifest
-    ]
-    (out_dir / "README_DATASET.md").write_text(
-        _render_dataset_readme(clean_summary, telemetry, pre_entries),
-        encoding="utf-8",
-    )
-
-    upload_files = [out_dir / fname for fname, _ in ordered_manifest]
-    sha_lines = [f"{_sha256_file(fp)}  {fp.name}" for fp in upload_files]
-    sha_path = out_dir / "SHA256SUMS.txt"
-    sha_path.write_text("\n".join(sha_lines) + "\n", encoding="utf-8")
-    upload_files.append(sha_path)
-
-    # 5. External Zenodo API metadata + manual upload cheat sheet
-    meta_payload = _build_zenodo_metadata(telemetry)
     meta_json_path = meta_dir / "zenodo_metadata.json"
-    meta_json_path.write_text(
-        json.dumps(meta_payload, indent=2) + "\n", encoding="utf-8"
+
+    expected_upload_names = [
+        "README_DATASET.md",
+        "benchmark_report.md",
+        "benchmark_summary.json",
+        "table1_redocking_5engines.csv",
+        "table2_denovo_case_studies.csv",
+        "table3_oracle_comparison.csv",
+        "table4_runtime_vram_profile.csv",
+        "table5_meeko_macrocycle_ablation.csv",
+        "bench_fig1_5engine_redocking.png",
+        "bench_fig2_oracle_cross_docking.png",
+        "summary_all_formats.zip",
+        "exp1_redocking_5engines.zip",
+        "exp2_cdk2_1ke6_full.zip",
+        "exp2_brd4_3mxf_full.zip",
+        "exp3_oracle_ablation_1ke6.zip",
+        "SHA256SUMS.txt",
+    ]
+    can_reuse_existing = (
+        deposition_id is not None
+        and meta_json_path.is_file()
+        and all((out_dir / n).is_file() for n in expected_upload_names)
     )
-    guide_path = meta_dir / "ZENODO_UPLOAD_GUIDE.txt"
-    _write_upload_guide(guide_path, out_dir, meta_payload, upload_files)
+
+    if can_reuse_existing:
+        print(
+            "[Bundle] Reusing existing bundle files so MD5 checksums match "
+            f"Zenodo draft {deposition_id}...",
+            file=sys.stderr,
+            flush=True,
+        )
+        upload_files = [out_dir / n for n in expected_upload_names]
+        meta_payload = json.loads(meta_json_path.read_text(encoding="utf-8"))
+        telemetry = _compute_telemetry_totals(bdir)
+    else:
+        if out_dir.exists():
+            shutil.rmtree(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        meta_dir.mkdir(parents=True, exist_ok=True)
+
+        sanitizer = PathSanitizer(bdir, REPO_ROOT)
+        sum_dir = bdir / "summary"
+
+        # 1. Sanitized benchmark_summary.json & benchmark_report.md
+        raw_summary = json.loads(
+            (sum_dir / "benchmark_summary.json").read_text(encoding="utf-8")
+        )
+        clean_summary = sanitizer.sanitize_benchmark_summary(raw_summary)
+        (out_dir / "benchmark_summary.json").write_text(
+            json.dumps(clean_summary, indent=2) + "\n", encoding="utf-8"
+        )
+        rep_txt = (sum_dir / "benchmark_report.md").read_text(encoding="utf-8")
+        (out_dir / "benchmark_report.md").write_text(
+            sanitizer.sanitize_text(rep_txt), encoding="utf-8"
+        )
+
+        # 2. Top-level previewable CSV tables & PNG figures
+        top_copy_specs = [
+            (
+                "table1_redocking_5engines.csv",
+                "Exp 1 five-engine redocking table (CSV)",
+            ),
+            (
+                "table2_denovo_case_studies.csv",
+                "Exp 2 CDK2 & BRD4 case studies table (CSV)",
+            ),
+            (
+                "table3_oracle_comparison.csv",
+                "Exp 3 pluggable-oracle ablation table (CSV)",
+            ),
+            (
+                "table4_runtime_vram_profile.csv",
+                "Exp 4 runtime, VRAM & RAM telemetry (CSV)",
+            ),
+            (
+                "table5_meeko_macrocycle_ablation.csv",
+                "Exp 1B Meeko 7-membered ring ablation (CSV)",
+            ),
+            (
+                "bench_fig1_5engine_redocking.png",
+                "Benchmark Figure 1: 5-engine redocking accuracy & runtime (PNG)",
+            ),
+            (
+                "bench_fig2_oracle_cross_docking.png",
+                "Benchmark Figure 2: Cross-docking, Spearman & scaffolds (PNG)",
+            ),
+        ]
+        for fname, _ in top_copy_specs:
+            src = sum_dir / fname
+            if src.suffix.lower() in TEXT_SUFFIXES:
+                txt = src.read_text(encoding="utf-8", errors="replace")
+                (out_dir / fname).write_text(
+                    sanitizer.sanitize_text(txt), encoding="utf-8"
+                )
+            else:
+                shutil.copyfile(src, out_dir / fname)
+
+        # 3. Organized ZIP archives
+        _build_summary_all_formats_zip(
+            bdir, out_dir / "summary_all_formats.zip", clean_summary, sanitizer
+        )
+        _build_exp1_zip(bdir, out_dir / "exp1_redocking_5engines.zip", sanitizer)
+
+        for camp_name in EXP2_CAMPAIGNS:
+            camp_dir = bdir / "exp2_denovo" / camp_name
+            with zipfile.ZipFile(
+                out_dir / f"{camp_name}.zip", "w", compression=zipfile.ZIP_DEFLATED
+            ) as zf:
+                _add_campaign_to_zip(zf, camp_dir, f"{camp_name}/", sanitizer)
+
+        with zipfile.ZipFile(
+            out_dir / "exp3_oracle_ablation_1ke6.zip",
+            "w",
+            compression=zipfile.ZIP_DEFLATED,
+        ) as zf:
+            for camp_name in EXP3_CAMPAIGNS:
+                camp_dir = bdir / "exp3_oracles" / camp_name
+                _add_campaign_to_zip(zf, camp_dir, f"{camp_name}/", sanitizer)
+
+        # 4. README_DATASET.md & SHA256SUMS.txt
+        telemetry = _compute_telemetry_totals(bdir)
+        ordered_manifest: list[tuple[str, str]] = [
+            (
+                "README_DATASET.md",
+                "Dataset overview, provenance, manifest & reproduction",
+            ),
+            (
+                "benchmark_report.md",
+                "Complete Markdown benchmark summary report (v1.0.1)",
+            ),
+            (
+                "benchmark_summary.json",
+                "Sanitized provenance, hardware, engine & catalog metadata",
+            ),
+            *top_copy_specs,
+            (
+                "summary_all_formats.zip",
+                "Summary tables (CSV/MD/LaTeX .tex) & figures (PNG/SVG/PDF)",
+            ),
+            (
+                "exp1_redocking_5engines.zip",
+                "Exp 1 five-target × five-engine redocking & Meeko ablation",
+            ),
+            (
+                "exp2_cdk2_1ke6_full.zip",
+                "Exp 2 CDK2 (1KE6) 750-step outputs, leads, Figures & reports",
+            ),
+            (
+                "exp2_brd4_3mxf_full.zip",
+                "Exp 2 BRD4 BD1 (3MXF) 750-step outputs, leads, Figures & reports",
+            ),
+            (
+                "exp3_oracle_ablation_1ke6.zip",
+                "Exp 3 CDK2 (1KE6) Vina/Vinardo/AD4 ablation outputs & reports",
+            ),
+        ]
+        pre_entries = [
+            (
+                fname,
+                desc,
+                (out_dir / fname).stat().st_size if (out_dir / fname).is_file() else 8192,
+            )
+            for fname, desc in ordered_manifest
+        ]
+        (out_dir / "README_DATASET.md").write_text(
+            _render_dataset_readme(clean_summary, telemetry, pre_entries),
+            encoding="utf-8",
+        )
+
+        upload_files = [out_dir / fname for fname, _ in ordered_manifest]
+        sha_lines = [f"{_sha256_file(fp)}  {fp.name}" for fp in upload_files]
+        sha_path = out_dir / "SHA256SUMS.txt"
+        sha_path.write_text("\n".join(sha_lines) + "\n", encoding="utf-8")
+        upload_files.append(sha_path)
+
+        # 5. External Zenodo API metadata + manual upload cheat sheet
+        meta_payload = _build_zenodo_metadata(telemetry)
+        meta_json_path.write_text(
+            json.dumps(meta_payload, indent=2) + "\n", encoding="utf-8"
+        )
+        guide_path = meta_dir / "ZENODO_UPLOAD_GUIDE.txt"
+        _write_upload_guide(guide_path, out_dir, meta_payload, upload_files)
 
     # 6. Mandatory strict privacy, license & scope audit (upload files + Zenodo metadata)
     scanned_n, violations = audit_bundle(
@@ -1101,7 +1341,12 @@ def package_dataset(
     if upload_draft:
         tok = _resolve_zenodo_token(token_file)
         if tok:
-            draft_info = upload_zenodo_draft(upload_files, meta_payload, tok)
+            draft_info = upload_zenodo_draft(
+                upload_files,
+                meta_payload,
+                tok,
+                deposition_id=deposition_id,
+            )
             (meta_dir / "zenodo_draft_receipt.json").write_text(
                 json.dumps(draft_info, indent=2) + "\n", encoding="utf-8"
             )
@@ -1142,6 +1387,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional path to Zenodo API token file (~/.config/rxnforge/zenodo_token)",
     )
+    p.add_argument(
+        "--deposition-id",
+        default=None,
+        help="Resume an existing unpublished Zenodo draft ID (skips uploaded files)",
+    )
     return p
 
 
@@ -1154,6 +1404,7 @@ def main(argv: list[str] | None = None) -> int:
         extra_forbidden=extra_forb,
         upload_draft=args.upload_draft,
         token_file=args.token_file,
+        deposition_id=args.deposition_id,
     )
     print(json.dumps(res, indent=2))
     return 0

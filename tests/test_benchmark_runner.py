@@ -345,3 +345,102 @@ def test_zenodo_dataset_sanitizer_and_audit(tmp_path: Path) -> None:
     assert violations == []
 
 
+def test_zenodo_bucket_put_retry_and_deposition_resume(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from http.client import RemoteDisconnected
+
+    pkg_path = REPO_ROOT / "benchmarks" / "package_zenodo_dataset.py"
+    spec = importlib.util.spec_from_file_location("package_zenodo_dataset", pkg_path)
+    assert spec is not None and spec.loader is not None
+    pkg = importlib.util.module_from_spec(spec)
+    sys.modules["package_zenodo_dataset"] = pkg
+    spec.loader.exec_module(pkg)
+
+    f1 = tmp_path / "already_there.csv"
+    f2 = tmp_path / "needs_upload.zip"
+    f1.write_text("a,b\n1,2\n", encoding="utf-8")
+    f2.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+    f1_md5 = pkg._md5_file(f1)
+    f2_md5 = pkg._md5_file(f2)
+
+    class _FakeResp:
+        def __init__(self, code: int, payload: dict):
+            self.status_code = code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self) -> dict:
+            return self._payload
+
+    calls: list[tuple[str, str]] = []
+    put_attempts = {"count": 0}
+
+    def _fake_get(url: str, **kwargs):
+        del kwargs
+        calls.append(("GET", url))
+        return _FakeResp(
+            200,
+            {
+                "id": 999001,
+                "submitted": False,
+                "links": {"bucket": "https://zenodo.org/api/files/bucket-xyz"},
+                "files": [
+                    {
+                        "filename": f1.name,
+                        "filesize": f1.stat().st_size,
+                        "checksum": f1_md5,
+                    }
+                ],
+            },
+        )
+
+    def _fake_put(url: str, **kwargs):
+        calls.append(("PUT", url))
+        if "/api/files/bucket-xyz/" in url:
+            assert kwargs["timeout"] == (30, 300)
+            put_attempts["count"] += 1
+            if put_attempts["count"] == 1:
+                raise RemoteDisconnected("Remote end closed connection")
+            # Confirm stream was rewound cleanly on retry
+            raw = kwargs["data"].read()
+            assert raw == f2.read_bytes()
+            return _FakeResp(
+                200, {"size": len(raw), "checksum": f"md5:{f2_md5}"}
+            )
+        return _FakeResp(
+            200,
+            {
+                "id": 999001,
+                "state": "unsubmitted",
+                "submitted": False,
+                "links": {"html": "https://zenodo.org/uploads/999001"},
+                "metadata": {
+                    "prereserve_doi": {
+                        "doi": "10.5281/zenodo.999001",
+                        "recid": 999001,
+                    }
+                },
+            },
+        )
+
+    monkeypatch.setattr(pkg.requests, "get", _fake_get)
+    monkeypatch.setattr(pkg.requests, "put", _fake_put)
+    monkeypatch.setattr(pkg.time, "sleep", lambda _s: None)
+
+    out = pkg.upload_zenodo_draft(
+        [f1, f2],
+        {"metadata": {"title": "Test", "prereserve_doi": True}},
+        token="fake-token",
+        deposition_id=999001,
+    )
+    assert out["deposition_id"] == 999001
+    assert out["prereserved_doi"] == "10.5281/zenodo.999001"
+    assert put_attempts["count"] == 2  # 1 failure + 1 retry success
+    # f1 was skipped (never PUT to bucket), f2 was PUT via Bucket API
+    bucket_puts = [u for m, u in calls if m == "PUT" and "/api/files/" in u]
+    assert all(f1.name not in u for u in bucket_puts)
+    assert any(f2.name in u for u in bucket_puts)
+
+
+
