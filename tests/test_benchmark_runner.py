@@ -285,3 +285,63 @@ def test_exp4_reads_unique_known_actives_and_marks_self_completed(tmp_path: Path
     assert f"{len(queue)} / {len(queue)} tasks completed" in rep_md
     assert "IN_PROGRESS" not in rep_md
 
+
+def test_zenodo_dataset_sanitizer_and_audit(tmp_path: Path) -> None:
+    import zipfile
+
+    pkg_path = REPO_ROOT / "benchmarks" / "package_zenodo_dataset.py"
+    spec = importlib.util.spec_from_file_location("package_zenodo_dataset", pkg_path)
+    assert spec is not None and spec.loader is not None
+    pkg = importlib.util.module_from_spec(spec)
+    sys.modules["package_zenodo_dataset"] = pkg
+    spec.loader.exec_module(pkg)
+
+    bdir = tmp_path / "bench"
+    bdir.mkdir()
+    sanitizer = pkg.PathSanitizer(bdir, REPO_ROOT)
+
+    raw_summary = {
+        "rxnforge_version": "1.0.1",
+        "engines_detected": [
+            {
+                "engine_id": "openeye_fred",
+                "display_name": "OpenEye FRED (Chemgauss4)",
+                "version": "FRED 4.1.2.1",
+                "binary_paths": {
+                    "fred": "/home/alice/Desktop/Programs/openeye/bin/fred",
+                    "OE_LICENSE": "/home/alice/Desktop/Programs/openeye/oe_license.txt",
+                },
+                "detail": (
+                    "FRED 4.1.2.1 (oeomega+spruce; license valid until June 10, 2027)"
+                ),
+            }
+        ],
+        "tables": {"table1": {"csv": f"{bdir}/summary/table1.csv"}},
+        "figures": {"bench_fig1": {"png": f"{bdir}/summary/fig1.png"}},
+    }
+    clean = sanitizer.sanitize_benchmark_summary(raw_summary)
+    assert "binary_paths" not in clean["engines_detected"][0]
+    assert "valid until" not in clean["engines_detected"][0]["detail"].lower()
+    assert clean["tables"]["table1"]["csv"] == "summary/table1.csv"
+
+    # Verify .docx XML sanitization + recursive ZIP audit passes cleanly
+    docx_src = tmp_path / "sample.docx"
+    with zipfile.ZipFile(docx_src, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            f"<w:t>{bdir}/stage1 and /home/alice/Desktop/Programs/foo</w:t>",
+        )
+    clean_docx = sanitizer.sanitize_docx_bytes(docx_src)
+    bundle_zip = tmp_path / "archive.zip"
+    with zipfile.ZipFile(bundle_zip, "w") as zf:
+        zf.writestr("report/final_report.docx", clean_docx)
+        zf.writestr(
+            "report/references.bib",
+            f"url = {{{pkg.GITHUB_REPO_URL}}},\n",
+        )
+
+    scanned, violations = pkg.audit_bundle([bundle_zip], extra_forbidden=["SECRET_PDB"])
+    assert scanned == 2
+    assert violations == []
+
+
