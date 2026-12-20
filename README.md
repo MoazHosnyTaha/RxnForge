@@ -153,7 +153,7 @@ Every completed campaign writes:
 
 **Author:** Moaz Hosny Taha — Faculty of Pharmacy, Sinai University ([ORCID: 0009-0001-1389-9305](https://orcid.org/0009-0001-1389-9305))
 
-**Zenodo DOIs:** v1.0.0 Version DOI [`10.5281/zenodo.25418415`](https://doi.org/10.5281/zenodo.25418415) · All-Versions Concept DOI [`10.5281/zenodo.25418414`](https://doi.org/10.5281/zenodo.25418414)
+**Zenodo DOIs:** v1.0.1 Version DOI [`10.5281/zenodo.25449357`](https://doi.org/10.5281/zenodo.25449357) · All-Versions Concept DOI [`10.5281/zenodo.25418414`](https://doi.org/10.5281/zenodo.25418414)
 
 If you use **RxnForge** in your publications, please cite RxnForge alongside upstream **RxnFlow v2** and the docking/QC tools used in your campaign (all automatically formatted inside `references.bib` and `CITATION.cff`):
 
@@ -161,10 +161,10 @@ If you use **RxnForge** in your publications, please cite RxnForge alongside ups
 @misc{taha2026rxnforge,
   author = {Taha, Moaz Hosny},
   title = {{RxnForge: A Synthesis-Aware, Multi-Engine De Novo Drug Design Workbench}},
-  howpublished = {Faculty of Pharmacy, Sinai University (v1.0.0)},
+  howpublished = {Faculty of Pharmacy, Sinai University (v1.0.1)},
   year = {2026},
   publisher = {Zenodo},
-  doi = {10.5281/zenodo.25418415},
+  doi = {10.5281/zenodo.25449357},
   url = {https://github.com/MoazHosnyTaha/RxnForge},
 }
 

@@ -5,8 +5,11 @@ type: software
 version: "1.0.1"
 date-released: "2026-12-20"
 license: MIT
-doi: "10.5281/zenodo.25418414"
+doi: "10.5281/zenodo.25449357"
 identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25449357"
+    description: "Zenodo archive DOI for RxnForge v1.0.1 release"
   - type: doi
     value: "10.5281/zenodo.25418414"
     description: "Zenodo Concept DOI representing all versions of RxnForge"

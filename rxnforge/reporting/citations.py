@@ -92,7 +92,7 @@ CITATIONS: dict[str, Citation] = {
         venue="Faculty of Pharmacy, Sinai University (v1.0.1)",
         year=2026,
         publisher="Zenodo",
-        doi="10.5281/zenodo.25418414",
+        doi="10.5281/zenodo.25449357",
         url="https://github.com/MoazHosnyTaha/RxnForge",
         author_orcid=AUTHOR_ORCID,
     ),

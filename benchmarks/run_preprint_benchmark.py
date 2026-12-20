@@ -294,7 +294,7 @@ def get_rxnforge_zenodo_doi() -> str:
     cit = CITATIONS.get("rxnforge")
     if cit is not None and cit.doi:
         return str(cit.doi)
-    return "10.5281/zenodo.25418415"
+    return "10.5281/zenodo.25449357"
 
 
 def get_git_sha() -> str:
