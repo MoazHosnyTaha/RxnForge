@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rxnforge"
-version = "1.0.0"
+version = "1.0.1"
 description = "RxnForge: Synthesis-Aware, Multi-Engine De Novo Drug Design Workbench"
 readme = "README.md"
 license = { file = "LICENSE" }

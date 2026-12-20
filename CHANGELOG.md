@@ -2,6 +2,17 @@
 
 All notable changes to **RxnForge** are documented in this file.
 
+## [1.0.1] - 2026-12-20
+
+### Fixed & Hardened
+- **Receptor & Ligand Prep Hardening:** Added metal-safe deposited H/D atom stripping (preserving HETATM metals such as `HG`/`HF`/`HO`), a PDBFixer clashing C-terminal `OXT`/`HXT` sanitizer, Open Babel `--partialcharge gasteiger` fallback charges + AutoGrid4 zero-charge PDBQT auto-repair, and crystal 3D SDF/PDBQT conformer preservation across multi-engine redocking.
+- **Stage 4 Reliability:** Added 4-attempt exponential-backoff ChEMBL pagination retries (with `Connection: close` and page-size fallback) for 10k+ active targets and switched single-worker `aizynthcli` execution to in-process mode (omitting `--nproc 1`) to avoid fork memory overhead and OOM kills.
+- **Non-Vina Primary Engine Reporting:** Fixed Stage 5 Table 3 (`.docx`, `.md`, and Rich console) and Lead Cards so the active primary engine + `ΔRef` always appear first alongside `LE(Vina)` immediately after `Vina` with zero duplicate columns; updated Stage 4 Step 8 funnel text and Figure 2/7/8 labels dynamically.
+- **Publication Figure Polish:** Upgraded `fig05` Panel A to a column-normalized annotated heatmap matrix (`11 × 6`) when 4+ scoring engines are active (with `★` primary-engine highlighting, PoseBusters `✓`/`✗`, and widened horizontal spacing), added AABB collision-free 2D distance-pill placement (`interaction_2d.py`), clamped `fig03` PCA callouts inside plot headroom, and elevated `bench_fig2` boxplot median pills cleanly above whiskers/outliers.
+
+### Added
+- **Resumable ChemRxiv Preprint Benchmark Suite** (`benchmarks/run_preprint_benchmark.py` and `benchmarks/README.md`) covering 5-engine redocking across 5 public PDB targets, Meeko macrocycle glue-atom ablation, full de novo case studies, pluggable-oracle ablation, graceful `SIGTERM` pause/resume, and automated CSV/Markdown/LaTeX table + figure aggregation (64 passing unit tests).
+
 ## [1.0.0] - 2026-12-19
 
 ### Added

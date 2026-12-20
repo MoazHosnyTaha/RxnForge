@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white" alt="Python 3.10" />
   <img src="https://img.shields.io/badge/License-MIT-10B981" alt="MIT License" />
   <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20Ubuntu-E95420?logo=ubuntu&logoColor=white" alt="Linux / Ubuntu" />
-  <img src="https://img.shields.io/badge/Version-1.0.0-1B365D" alt="Version 1.0.0" />
+  <img src="https://img.shields.io/badge/Version-1.0.1-1B365D" alt="Version 1.0.1" />
   <a href="https://github.com/MoazHosnyTaha/RxnForge/actions/workflows/ci.yml"><img src="https://github.com/MoazHosnyTaha/RxnForge/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://doi.org/10.5281/zenodo.25418414"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25418414.svg" alt="DOI" /></a>
   <a href="https://orcid.org/0009-0001-1389-9305"><img src="https://img.shields.io/badge/ORCID-0009--0001--1389--9305-A6CE39?logo=orcid&logoColor=white" alt="ORCID 0009-0001-1389-9305" /></a>

@@ -700,7 +700,7 @@ def test_hardware_active_mount_and_about_endpoint(tmp_path: Path) -> None:
     about_res = client.get("/api/about")
     assert about_res.status_code == 200
     about = about_res.json()
-    assert about["version"] == "1.0.0"
+    assert about["version"] == "1.0.1"
     assert isinstance(about["tools"], list)
     assert any(t["name"] == "RDKit" for t in about["tools"])
     assert "@article{" in about["bibtex"]

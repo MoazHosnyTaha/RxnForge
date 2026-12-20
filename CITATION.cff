@@ -2,14 +2,11 @@ cff-version: 1.2.0
 message: "If you use RxnForge in your research, please cite this software alongside upstream RxnFlow v2 and the invoked docking/QC engines."
 title: "RxnForge: A Synthesis-Aware, Multi-Engine De Novo Drug Design Workbench"
 type: software
-version: 1.0.0
-date-released: 2026-12-19
+version: "1.0.1"
+date-released: "2026-12-20"
 license: MIT
-doi: "10.5281/zenodo.25418415"
+doi: "10.5281/zenodo.25418414"
 identifiers:
-  - type: doi
-    value: "10.5281/zenodo.25418415"
-    description: "Zenodo archive DOI for RxnForge v1.0.0 release"
   - type: doi
     value: "10.5281/zenodo.25418414"
     description: "Zenodo Concept DOI representing all versions of RxnForge"
