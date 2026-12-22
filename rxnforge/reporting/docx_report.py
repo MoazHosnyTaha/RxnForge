@@ -1129,16 +1129,26 @@ def generate_docx_report(
         ref_rank_note = ""
         if "is_reference" in consensus_df.columns:
             ref_rows_c = consensus_df[consensus_df["is_reference"].astype(bool)]
-            if not ref_rows_c.empty and pd.notna(
-                ref_rows_c.iloc[0].get("consensus_rank")
-            ):
-                r_rk = int(ref_rows_c.iloc[0]["consensus_rank"])
-                ref_rank_note = (
-                    f" Because the co-crystallized reference inhibitor is ranked "
-                    f"alongside the generated hits (overall Consensus Rank #{r_rk}), "
-                    f"nominated de novo lead ranks reflect their standing in the "
-                    f"combined leaderboard."
-                )
+            if not ref_rows_c.empty:
+                ref_row_c = ref_rows_c.iloc[0]
+                # The reference is excluded from the ranking population so that
+                # generated leads rank cleanly 1..N; 'reference_rank' reports
+                # where it WOULD fall among them.
+                r_ins = ref_row_c.get("reference_rank")
+                if pd.notna(r_ins) and int(r_ins) > 0:
+                    ref_rank_note = (
+                        f" The co-crystallized reference inhibitor is excluded from "
+                        f"the ranking population, so nominated de novo lead ranks "
+                        f"run 1..N over generated molecules only; on the same "
+                        f"consensus criteria the reference would place "
+                        f"#{int(r_ins)} among them."
+                    )
+                else:
+                    ref_rank_note = (
+                        " The co-crystallized reference inhibitor is excluded from "
+                        "the ranking population, so nominated de novo lead ranks "
+                        "run 1..N over generated molecules only."
+                    )
         fig5_ref = (
             f" and Figure {fig_num}"
             if _has_manifest_fig("fig05_consensus_docking")
@@ -1222,7 +1232,9 @@ def generate_docx_report(
             for key, _ in c_cols:
                 v = r.get(key)
                 if key == "consensus_rank" and pd.notna(v):
-                    vals.append(str(int(v)))
+                    # The reference carries consensus_rank == 0 because it is
+                    # excluded from the ranking population (see §2.1).
+                    vals.append("REF" if is_ref else str(int(v)))
                 elif key == "mol_id" and is_ref:
                     vals.append(f"{mid} (REF)")
                 elif key in ("delta_vina_vs_ref", "delta_primary_vs_ref") and pd.notna(v):
@@ -1315,8 +1327,9 @@ def generate_docx_report(
             doc,
             f"The top {len(top3_df)} de novo leads selected from the non-reference "
             f"consensus leaderboard are {', '.join(lead_rank_strs)} (consensus ranks "
-            f"reflect placement in the combined Table 3 leaderboard including the "
-            f"reference inhibitor).{fig8_clause}",
+            f"run 1..N over generated leads only; the co-crystallized reference "
+            f"inhibitor is excluded from the ranking population and is shown in "
+            f"Table 3 as REF).{fig8_clause}",
         )
 
         # Figure 8: Combined Top 3 Synthesis Routes Plate

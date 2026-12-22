@@ -33,6 +33,7 @@ import shutil
 import sys
 import time
 import zipfile
+import zlib
 from datetime import datetime, timezone
 from http.client import RemoteDisconnected
 from pathlib import Path
@@ -100,7 +101,15 @@ _GENERIC_HOME_RE = re.compile(r"/(?:home|Users)/[A-Za-z0-9._-]+(?=/|\b)")
 _LICENSE_VALID_RE = re.compile(
     r";\s*license\s+valid\s+until\s+[^)]+", flags=re.IGNORECASE
 )
-_ABS_PRIVACY_RE = re.compile(r"/(?:home|Users|media)/[A-Za-z0-9._-]+/")
+# Must cover every root the SANITIZER rewrites, or the audit silently passes a
+# path the sanitizer was supposed to scrub. '/mnt/' was previously missing even
+# though _GENERIC_MEDIA_RE rewrites it, and Windows 'C:\Users\<name>' was not
+# covered at all.
+_ABS_PRIVACY_RE = re.compile(
+    r"(?:/(?:home|Users|media|mnt)/[A-Za-z0-9._-]+/)"
+    r"|(?:[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]+)",
+    flags=re.IGNORECASE,
+)
 _SVG_DATA_URI_RE = re.compile(
     r"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+"
 )
@@ -695,11 +704,92 @@ def _scan_text_for_violations(
     return hits
 
 
+#: Binary figure formats whose embedded metadata can carry local paths. PNG text
+#: chunks (tEXt/iTXt/zTXt) and PDF DocInfo are written by matplotlib and PyMOL and
+#: are NOT touched by the text sanitizer, so they must be audited explicitly.
+_BINARY_META_SUFFIXES = {".png", ".pdf"}
+
+
+def _png_metadata_text(data: bytes) -> str:
+    """Return all PNG text-chunk content (tEXt/iTXt/zTXt), decompressed."""
+    try:
+        from PIL import Image  # noqa: PLC0415  (optional, audit-only dependency)
+    except ImportError:
+        print(
+            "  WARNING: Pillow is unavailable; PNG text chunks could not be "
+            "audited for embedded local paths."
+        )
+        return ""
+    parts: list[str] = []
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            # Pillow surfaces tEXt/iTXt and zlib-decompressed zTXt chunks here.
+            for key, val in (getattr(im, "text", None) or {}).items():
+                parts.append(f"{key}: {val}")
+            for key, val in (im.info or {}).items():
+                if isinstance(val, str):
+                    parts.append(f"{key}: {val}")
+                elif isinstance(val, bytes):
+                    parts.append(f"{key}: {val.decode('utf-8', errors='replace')}")
+    except Exception as exc:  # unreadable/corrupt PNG - report, do not crash
+        print(f"  WARNING: could not parse PNG metadata: {exc}")
+    return "\n".join(parts)
+
+
+def _pdf_metadata_text(data: bytes, *, max_streams: int = 400) -> str:
+    """Return PDF text content: raw objects plus inflated FlateDecode streams.
+
+    PDF DocInfo (``/Creator``, ``/Producer``, ``/Title``) is usually stored
+    uncompressed, but object streams may be deflated, so compressed segments are
+    inflated and scanned too.
+    """
+    parts: list[str] = [data.decode("latin-1", errors="replace")]
+    pos = 0
+    inflated = 0
+    while inflated < max_streams:
+        start = data.find(b"stream", pos)
+        if start == -1:
+            break
+        body_start = start + len(b"stream")
+        if data[body_start : body_start + 2] == b"\r\n":
+            body_start += 2
+        elif data[body_start : body_start + 1] in (b"\n", b"\r"):
+            body_start += 1
+        end = data.find(b"endstream", body_start)
+        if end == -1:
+            break
+        try:
+            parts.append(
+                zlib.decompress(data[body_start:end]).decode(
+                    "latin-1", errors="replace"
+                )
+            )
+        except zlib.error:
+            pass  # not Flate-compressed, or not a self-contained stream
+        inflated += 1
+        pos = end + len(b"endstream")
+    return "\n".join(parts)
+
+
+def _binary_metadata_text(data: bytes, suffix: str) -> str:
+    if suffix == ".png":
+        return _png_metadata_text(data)
+    if suffix == ".pdf":
+        return _pdf_metadata_text(data)
+    return ""
+
+
 def audit_bundle(
     upload_files: list[Path],
     extra_forbidden: list[str] | None = None,
 ) -> tuple[int, list[str]]:
-    """Recursively audit all top-level files, ZIPs, gzipped JSONLs, and DOCX XMLs."""
+    """Recursively audit all top-level files, ZIPs, gzipped JSONLs, and DOCX XMLs.
+
+    Binary figure members (``.png``, ``.pdf``) are audited for embedded metadata
+    as well: the text sanitizer copies them through byte-for-byte, so a local path
+    recorded in a PNG text chunk or PDF DocInfo entry would otherwise ship
+    unnoticed.
+    """
     forbidden = [
         Path.home().name.lower(),
         "oe_license",
@@ -754,6 +844,15 @@ def audit_bundle(
                                 txt, loc, forbidden, is_svg=(msuf == ".svg")
                             )
                         )
+                    elif msuf in _BINARY_META_SUFFIXES:
+                        scanned_members += 1
+                        meta_txt = _binary_metadata_text(zf.read(mname), msuf)
+                        if meta_txt:
+                            violations.extend(
+                                _scan_text_for_violations(
+                                    meta_txt, f"{loc} (embedded metadata)", forbidden
+                                )
+                            )
         elif suf in TEXT_SUFFIXES:
             scanned_members += 1
             txt = fp.read_text(encoding="utf-8", errors="replace")
@@ -762,6 +861,15 @@ def audit_bundle(
                     txt, fp.name, forbidden, is_svg=(suf == ".svg")
                 )
             )
+        elif suf in _BINARY_META_SUFFIXES:
+            scanned_members += 1
+            meta_txt = _binary_metadata_text(fp.read_bytes(), suf)
+            if meta_txt:
+                violations.extend(
+                    _scan_text_for_violations(
+                        meta_txt, f"{fp.name} (embedded metadata)", forbidden
+                    )
+                )
 
     return scanned_members, violations
 

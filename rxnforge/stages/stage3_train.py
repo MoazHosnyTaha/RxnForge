@@ -1556,6 +1556,26 @@ def run_stage3(
                 "Stage 2 prepared synthesis environment is missing. Run Stage 2 first."
             )
 
+        # 0. Reward-window / engine-scale guard.
+        #
+        # stage3.vina_min_kcal / vina_max_kcal are fed verbatim to
+        # normalize_score() for EVERY engine, but the engines do not share a
+        # score scale (CHEMPLP is ~10x larger than kcal/mol). A stale kcal window
+        # on a non-kcal engine saturates the normalized reward at 1.0 for nearly
+        # every molecule and silently removes the docking gradient, so realign it
+        # to the primary engine's own default window before anything else. This
+        # runs on the interactive and non-interactive paths alike.
+        _reward_adapter = get_docking_engine(config.docking.primary_engine)
+        if config.sync_reward_window_to_engine():
+            console.print(
+                f"[yellow]Reward window realigned to "
+                f"[bold]{_reward_adapter.short_label}[/]'s score scale: "
+                f"[bold]{s3.vina_min_kcal:g} -> {s3.vina_max_kcal:g}[/] "
+                f"({_reward_adapter.score_unit}). The previous window was on a "
+                f"different engine's scale and would have saturated the docking "
+                f"reward.[/]"
+            )
+
         # 1. Interactive parameter configuration with full guidance cards
         if interactive:
             s3.num_steps = prompt_preset_param(
@@ -1662,24 +1682,30 @@ def run_stage3(
                 interactive=True,
             )
 
+            # Presets are derived from the PRIMARY ENGINE's own default reward
+            # window so the offered values are always on the right score scale
+            # (kcal/mol for Vina/Vinardo/AD4/FRED, CHEMPLP units for PLANTS).
+            _rw_hi = config.docking.default_reward_window()[1]
+            _unit = _reward_adapter.score_unit
             s3.vina_max_kcal = prompt_preset_param(
-                "Target High-Affinity Vina Ceiling (kcal/mol)",
-                "Uni-Dock scores map linearly from [floor_kcal, target_kcal] -> [0, 1]. "
-                "Set target_kcal slightly stronger than your co-crystal ligand's score.",
+                f"Target High-Affinity {_reward_adapter.short_label} Ceiling ({_unit})",
+                f"{_reward_adapter.short_label} scores map linearly from "
+                "[floor, target] -> [0, 1]. Set target slightly stronger than your "
+                "co-crystal ligand's score.",
                 [
                     PresetOption(
-                        "Moderate Pocket (-10.0 kcal/mol)",
-                        -10.0,
+                        f"Moderate Pocket ({_rw_hi * 0.833:.4g} {_unit})",
+                        round(_rw_hi * 0.833, 4),
                         "Good for shallow/polar pockets",
                     ),
                     PresetOption(
-                        "Standard Target (-12.0 kcal/mol) [Recommended]",
-                        -12.0,
+                        f"Standard Target ({_rw_hi:.4g} {_unit}) [Recommended]",
+                        round(_rw_hi, 4),
                         "Ideal for kinases/proteases",
                     ),
                     PresetOption(
-                        "Deep Hydrophobic Pocket (-14.0 kcal/mol)",
-                        -14.0,
+                        f"Deep Hydrophobic Pocket ({_rw_hi * 1.167:.4g} {_unit})",
+                        round(_rw_hi * 1.167, 4),
                         "Prevents early reward saturation",
                     ),
                 ],
@@ -1688,7 +1714,7 @@ def run_stage3(
                 validator=lambda v: (
                     None if v < s3.vina_min_kcal else f"Must be < {s3.vina_min_kcal}."
                 ),
-                custom_hint="Enter target kcal/mol (e.g. -12.0)",
+                custom_hint=f"Enter target {_unit} (e.g. {_rw_hi:g})",
                 interactive=True,
             )
 

@@ -36,6 +36,7 @@ from rxnforge.ui import (
     stage_banner,
 )
 from rxnforge.utils.docking import (
+    compute_safe_gpu_memory_mb,
     compute_symmetry_rmsd,
     mol_to_pdbqt,
     protonate_smiles_at_ph,
@@ -1758,6 +1759,21 @@ def run_stage1(
             validation.update(
                 {
                     "redocking_performed": True,
+                    "redock_search_mode": s1.redock_search_mode,
+                    "redock_num_modes": int(s1.redock_num_modes),
+                    "redock_seed": int(config.seed),
+                    # --max_gpu_memory is clamped against LIVE free VRAM at dock
+                    # time, so the effective value varies between otherwise
+                    # identical runs. Recording it makes Stage 1 redocking RMSD
+                    # differences between runs attributable rather than mysterious.
+                    "redock_requested_max_gpu_memory_mb": int(
+                        config.standalone_gpu_memory_mb
+                    ),
+                    "redock_effective_max_gpu_memory_mb": int(
+                        compute_safe_gpu_memory_mb(
+                            int(config.standalone_gpu_memory_mb)
+                        )
+                    ),
                     "redock_best_score": round(best_score, 3),
                     "redock_vina_kcal": (
                         round(best_score, 3) if adapter.is_kcal_energy else None

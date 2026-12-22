@@ -85,7 +85,25 @@ def build_launcher_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Start the local GUI server without opening a browser window.",
     )
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help=(
+            "Permit binding to a non-loopback address. The RxnForge GUI has NO "
+            "authentication and exposes filesystem browsing, directory creation "
+            "and pipeline execution, so this flag makes those available to "
+            "everyone who can reach the chosen address. Loopback-only by default."
+        ),
+    )
     return parser
+
+
+def is_loopback_host(host: str) -> bool:
+    """Is ``host`` a loopback bind address?"""
+    h = host.strip().lower().strip("[]")
+    return h in {"127.0.0.1", "localhost", "::1", "::ffff:127.0.0.1"} or h.startswith(
+        "127."
+    )
 
 
 def launch_gui(
@@ -95,8 +113,37 @@ def launch_gui(
     project_dir: str | Path | None = None,
     use_browser: bool = False,
     no_open: bool = False,
+    allow_remote: bool = False,
 ) -> int:
     """Start local FastAPI/Uvicorn server and open the standalone desktop app window."""
+    # The GUI is unauthenticated by design because it binds to loopback. Binding
+    # anywhere else exposes /api/fs/browse, /api/fs/mkdir and /api/pipeline/run
+    # to the network, so it must be an explicit, deliberate choice.
+    if not is_loopback_host(host):
+        if not allow_remote:
+            print(
+                f"ERROR: refusing to bind the RxnForge GUI to non-loopback host "
+                f"'{host}'.\n"
+                f"       The GUI has NO authentication and exposes filesystem "
+                f"browsing, directory\n"
+                f"       creation and pipeline execution to anyone who can reach "
+                f"that address.\n"
+                f"       Re-run with --allow-remote if you understand and accept "
+                f"this risk, or use\n"
+                f"       an SSH tunnel: ssh -L 8000:127.0.0.1:8000 <host>"
+            )
+            return 2
+        print(
+            "=" * 78
+            + f"\n!! SECURITY WARNING: RxnForge GUI is bound to '{host}' "
+            "(non-loopback).\n"
+            "!! It has NO authentication. Anyone who can reach this address can "
+            "browse your\n"
+            "!! filesystem, create directories, and start or cancel GPU pipeline "
+            "runs.\n"
+            "!! Restrict access with a firewall, or prefer an SSH tunnel instead.\n"
+            + "=" * 78
+        )
     actual_port = port if port > 0 else _find_free_port(host)
     url = f"http://{host}:{actual_port}"
     shutdown_event = threading.Event()
@@ -203,6 +250,7 @@ def main(argv: list[str] | None = None) -> int:
         project_dir=args.project_dir,
         use_browser=args.browser,
         no_open=args.no_open,
+        allow_remote=args.allow_remote,
     )
 
 

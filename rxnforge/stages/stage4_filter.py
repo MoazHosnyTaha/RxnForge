@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import json
 import logging
@@ -317,9 +318,19 @@ def butina_cluster_best_reps(
     if not records:
         return []
 
-    # Sort best-first (most negative Vina, tie-break highest QED)
+    # Sort best-first, tie-breaking on highest QED.
+    #
+    # The score consulted here is the PRIMARY ENGINE's score in that engine's own
+    # units (kcal/mol for unidock_vina/vinardo/ad4 and openeye_fred, arbitrary
+    # CHEMPLP units for plants_chemplp), carried under the historical 'vina_kcal'
+    # key; 'primary_score' is preferred when a caller supplies it. Every supported
+    # engine is lower-is-better, so plain ascending order is correct for all of
+    # them, and the 999.0 sentinel correctly sorts unscored molecules last
+    # regardless of engine scale.
     def _sort_key(r: dict[str, Any]) -> tuple[float, float]:
-        v = r.get("vina_kcal")
+        v = r.get("primary_score")
+        if v is None:
+            v = r.get("vina_kcal")
         v_val = float(v) if v is not None and math.isfinite(v) else 999.0
         return (v_val, -float(r.get("qed", 0.0)))
 
@@ -623,6 +634,57 @@ def resolve_chembl_target_from_uniprot(uniprot_id: str) -> tuple[str | None, str
     return top.get("chembl_id"), str(top.get("pref_name") or "")
 
 
+CHEMBL_ACTIVITY_URL = "https://www.ebi.ac.uk/chembl/api/data/activity.json"
+
+
+def _fetch_chembl_activity_page(
+    target_id: str,
+    *,
+    min_pchembl: float,
+    offset: int,
+    limit: int,
+) -> tuple[dict[str, Any], int]:
+    """Fetch one ChEMBL activity page with retry/backoff.
+
+    Returns ``(payload, effective_limit)``. ``effective_limit`` is the page size the
+    successful request actually used, so the caller advances ``offset`` by exactly the
+    number of records that page could contain. Raises the last exception if all
+    attempts fail.
+    """
+    last_exc: Exception | None = None
+    for attempt in range(4):
+        page_limit = limit if attempt < 2 else min(limit, 250)
+        params = {
+            "target_chembl_id": target_id,
+            "pchembl_value__gte": f"{min_pchembl:.2f}",
+            "limit": page_limit,
+            "offset": offset,
+            "format": "json",
+        }
+        headers = {"Connection": "close"} if attempt >= 1 else None
+        try:
+            resp = requests.get(
+                CHEMBL_ACTIVITY_URL, params=params, headers=headers, timeout=60
+            )
+            resp.raise_for_status()
+            return resp.json(), page_limit
+        except Exception as exc:
+            last_exc = exc
+            wait_s = 1.5 * (2**attempt)
+            logger.warning(
+                "ChEMBL page fetch failed for %s (offset=%d, attempt %d/4): "
+                "%s; retrying in %.1fs...",
+                target_id,
+                offset,
+                attempt + 1,
+                exc,
+                wait_s,
+            )
+            time.sleep(wait_s)
+    assert last_exc is not None
+    raise last_exc
+
+
 def fetch_chembl_known_actives(
     chembl_target_id: str | list[str],
     out_smi: Path,
@@ -630,58 +692,50 @@ def fetch_chembl_known_actives(
     min_pchembl: float = 6.0,
     max_molecules: int = 3000,
 ) -> list[tuple[str, str]]:
-    """Download & deduplicate known actives (pChEMBL >= cutoff) across ChEMBL targets."""
+    """Download & deduplicate known actives (pChEMBL >= cutoff) across ChEMBL targets.
+
+    Multi-target fairness: each target first receives an equal quota of the global
+    ``max_molecules`` budget, so a single large target (e.g. CDK2) can never starve
+    the remaining targets of representation. A second pass then redistributes any
+    unused budget to targets that still have records available.
+
+    Truncation transparency: ``<out_smi>.meta.json`` always records ``truncated``,
+    ``max_molecules_cap``, ``total_records_available`` (from ChEMBL ``page_meta``)
+    and per-target counts, so a reported active count of exactly ``max_molecules``
+    can never be mistaken for an exhaustive census of the target's actives.
+    """
     target_ids = (
         [chembl_target_id.strip().upper()]
         if isinstance(chembl_target_id, str)
         else [str(t).strip().upper() for t in chembl_target_id if str(t).strip()]
     )
     actives: dict[str, str] = {}
-    base_url = "https://www.ebi.ac.uk/chembl/api/data/activity.json"
+    n_targets = max(1, len(target_ids))
+    per_target_counts: dict[str, int] = dict.fromkeys(target_ids, 0)
+    total_available: dict[str, int] = dict.fromkeys(target_ids, 0)
+    cursor: dict[str, int] = dict.fromkeys(target_ids, 0)
+    exhausted: dict[str, bool] = dict.fromkeys(target_ids, False)
 
-    for tid in target_ids:
-        offset = 0
+    def _drain_target(tid: str, budget: int) -> None:
+        """Consume up to ``budget`` newly-unique actives for one target."""
+        if budget <= 0 or exhausted[tid]:
+            return
+        gained = 0
         limit = 500
-        while len(actives) < max_molecules:
-            payload: dict[str, Any] | None = None
-            last_exc: Exception | None = None
-            for attempt in range(4):
-                page_limit = limit if attempt < 2 else 250
-                params = {
-                    "target_chembl_id": tid,
-                    "pchembl_value__gte": f"{min_pchembl:.2f}",
-                    "limit": page_limit,
-                    "offset": offset,
-                    "format": "json",
-                }
-                headers = {"Connection": "close"} if attempt >= 1 else None
-                try:
-                    resp = requests.get(
-                        base_url, params=params, headers=headers, timeout=60
-                    )
-                    resp.raise_for_status()
-                    payload = resp.json()
-                    limit = page_limit
-                    break
-                except Exception as exc:
-                    last_exc = exc
-                    wait_s = 1.5 * (2**attempt)
-                    logger.warning(
-                        "ChEMBL page fetch failed for %s (offset=%d, attempt %d/4): "
-                        "%s; retrying in %.1fs...",
-                        tid,
-                        offset,
-                        attempt + 1,
-                        exc,
-                        wait_s,
-                    )
-                    time.sleep(wait_s)
-            if payload is None:
-                assert last_exc is not None
-                raise last_exc
+        while gained < budget and len(actives) < max_molecules:
+            payload, limit = _fetch_chembl_activity_page(
+                tid,
+                min_pchembl=min_pchembl,
+                offset=cursor[tid],
+                limit=limit,
+            )
+            page_meta = payload.get("page_meta") or {}
+            with contextlib.suppress(TypeError, ValueError):
+                total_available[tid] = int(page_meta.get("total_count") or 0)
             rows = payload.get("activities", [])
             if not rows:
-                break
+                exhausted[tid] = True
+                return
             for act in rows:
                 raw_smi = act.get("canonical_smiles")
                 cid = act.get("molecule_chembl_id", "CHEMBL")
@@ -693,13 +747,34 @@ def fetch_chembl_known_actives(
                 )
                 if canon not in actives:
                     actives[canon] = cid
-                    if len(actives) >= max_molecules:
+                    per_target_counts[tid] += 1
+                    gained += 1
+                    if gained >= budget or len(actives) >= max_molecules:
                         break
-            if not payload.get("page_meta", {}).get("next"):
-                break
-            offset += limit
+            cursor[tid] += limit
+            if not page_meta.get("next"):
+                exhausted[tid] = True
+                return
+
+    # Pass 1: equal per-target quota so no target is starved by an earlier one.
+    quota = max(1, math.ceil(max_molecules / n_targets))
+    for tid in target_ids:
+        if len(actives) >= max_molecules:
+            break
+        _drain_target(tid, min(quota, max_molecules - len(actives)))
+
+    # Pass 2: redistribute unused budget to targets that still have records.
+    for tid in target_ids:
+        remaining = max_molecules - len(actives)
+        if remaining <= 0:
+            break
+        if not exhausted[tid]:
+            _drain_target(tid, remaining)
 
     pairs = [(smi, cid) for smi, cid in actives.items()]
+    total_records_available = sum(total_available.values()) or None
+    truncated = len(pairs) >= max_molecules and not all(exhausted.values())
+
     out_smi.parent.mkdir(parents=True, exist_ok=True)
     out_smi.write_text(
         "\n".join(f"{smi}\t{cid}" for smi, cid in pairs) + ("\n" if pairs else ""),
@@ -712,12 +787,39 @@ def fetch_chembl_known_actives(
                 "target_ids": target_ids,
                 "min_pchembl": round(float(min_pchembl), 3),
                 "unique_count": len(pairs),
+                "max_molecules_cap": int(max_molecules),
+                "truncated": bool(truncated),
+                "total_records_available": total_records_available,
+                "per_target_unique_counts": per_target_counts,
+                "per_target_total_available": total_available,
             },
             indent=2,
         )
         + "\n",
         encoding="utf-8",
     )
+    if truncated:
+        logger.warning(
+            "ChEMBL known-actives download hit the %d-molecule cap for %s "
+            "(ChEMBL reports %s total matching records); novelty was assessed "
+            "against a TRUNCATED reference set.",
+            max_molecules,
+            ", ".join(target_ids),
+            total_records_available
+            if total_records_available
+            else "an unknown number of",
+        )
+        console.print(
+            f"[bold yellow]Warning:[/] ChEMBL actives truncated at the "
+            f"[bold]{max_molecules:,}[/]-molecule cap"
+            + (
+                f" (ChEMBL reports {total_records_available:,} total matching records)"
+                if total_records_available
+                else ""
+            )
+            + ". Novelty is assessed against a truncated reference set; "
+            "reported novelty percentages are an upper bound."
+        )
     return pairs
 
 
@@ -1358,13 +1460,39 @@ def run_aizynthcli_batch(
     if nproc > 1:
         cmd.extend(["--nproc", str(nproc)])
     logger.info("Executing AiZynthFinder CLI: %s", " ".join(cmd))
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout_sec,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        # A slow retrosynthesis batch must never discard the whole stage: Stage 4's
+        # filtering, clustering, novelty and ADMET work is already complete by now.
+        # Degrade to "route audit unavailable" exactly as a missing binary does.
+        logger.warning(
+            "aizynthcli exceeded its %d s timeout for %d SMILES; "
+            "returning unresolved route records.",
+            timeout_sec,
+            len(smiles_list),
+        )
+        console.print(
+            f"[bold yellow]Warning:[/] AiZynthFinder exceeded its "
+            f"{timeout_sec} s timeout for {len(smiles_list)} molecules. "
+            "Route audit is reported as unavailable (not as unsolved); the rest of "
+            "Stage 4 is unaffected. Raise stage4.aizynth_timeout_sec or lower "
+            "stage4.top_n_candidates to complete the audit."
+        )
+        return [
+            {
+                "aizynth_solved": None,
+                "aizynth_steps": None,
+                "aizynth_score": None,
+            }
+            for _ in smiles_list
+        ]
     if proc.returncode != 0:
         oom_note = (
             " (likely OOM-killed by OS; close heavy apps or reduce batch size)"
@@ -2004,15 +2132,35 @@ def run_stage4(
                 )
 
         novelty_summary_path = stage_dir / "stage4_novelty_summary.json"
-        novelty_summary_payload = {
+        novelty_summary_payload: dict[str, Any] = {
             "resolution_source": novelty_res_source,
             "include_complexes": bool(s4.novelty_include_complexes),
             "min_pchembl": float(s4.chembl_min_pchembl),
             "chembl_target_id": chembl_tid,
             "resolved_targets": resolved_targets,
             "unique_known_actives": len(known_actives),
+            # novelty_verified is the single authoritative flag downstream reporting
+            # must gate on: when False, 'is_novel' is unknown (None) for every
+            # candidate and no novelty percentage may be reported.
+            "novelty_verified": bool(known_actives),
             "warning": novelty_warning,
         }
+        # Propagate the ChEMBL download cap / truncation state so a reported active
+        # count of exactly max_molecules can never be read as an exhaustive census.
+        if known_meta_cache.is_file():
+            try:
+                known_meta = json.loads(known_meta_cache.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                known_meta = {}
+            for key in (
+                "max_molecules_cap",
+                "truncated",
+                "total_records_available",
+                "per_target_unique_counts",
+                "per_target_total_available",
+            ):
+                if key in known_meta:
+                    novelty_summary_payload[key] = known_meta[key]
         novelty_summary_path.write_text(
             json.dumps(novelty_summary_payload, indent=2) + "\n", encoding="utf-8"
         )
@@ -2051,12 +2199,20 @@ def run_stage4(
                     f"(< {s4.max_known_tanimoto:.2f})",
                 )
         else:
+            # No reference actives were retrieved, so novelty is UNKNOWN, not True.
+            # Writing None (-> empty cell / NaN in CSV) keeps unverified candidates out
+            # of every downstream novelty percentage instead of silently reporting 100%.
             for rec in survivors:
                 rec["max_tanimoto_known"] = None
                 rec["nearest_known_id"] = ""
-                rec["is_novel"] = True
+                rec["is_novel"] = None
             funnel.record(
                 "Novelty Check", len(survivors), "Skipped / no known actives available"
+            )
+            console.print(
+                "[bold yellow]Warning:[/] Novelty was NOT verified "
+                "(0 known actives available); 'is_novel' is recorded as unknown for "
+                "all candidates and novelty percentages will be reported as '—'."
             )
 
         # 8. Built-in ADMET export (ADMETlab 3.0 / SwissADME) + optional CSV merge
@@ -2184,6 +2340,7 @@ def run_stage4(
                         out_dir=az_dir,
                         num_workers=config.num_workers,
                         aizynthcli_bin=az_cli,
+                        timeout_sec=s4.aizynth_timeout_sec,
                     )
                 for rec, az in zip(top_candidates, az_res, strict=True):
                     rec.update(az)

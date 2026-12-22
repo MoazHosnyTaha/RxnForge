@@ -28,10 +28,35 @@
 | **Meeko** | LGPL-2.1 | Receptor & ligand PDBQT preparation and multi-pose SDF reconstruction |
 | **GNINA** (optional) | Apache-2.0 / GPL-2.0 | Deep-learning 3D CNN pose rescoring (`CNNscore`, `CNNaffinity`) |
 | **PoseBusters** | BSD 3-Clause | Physical geometry, bond-length, ring-planarity & steric-clash auditing |
-| **PLIP** | Apache-2.0 | Protein–ligand non-covalent interaction profiling |
+| **PLIP** | GPL-2.0 | Protein–ligand non-covalent interaction profiling |
 | **ProLIF** | Apache-2.0 | Protein–ligand interaction fingerprinting |
 | **AiZynthFinder** (optional) | MIT | Independent neural MCTS retrosynthesis cross-check |
 | **spyrmsd** | MIT | Symmetry-corrected heavy-atom RMSD calculations |
 | **PyMOL (Open-Source)** | Custom Permissive (BSD-like) | 3D visualization scripts & optional headless publication renders |
 | **PLANTS** (optional external) | Academic Freeware | Optional `CHEMPLP` / `PLP` CPU docking backend (user-supplied binary) |
 | **OpenEye FRED / OMEGA / Spruce** (optional external) | Commercial / Academic License | Optional `Chemgauss4` docking backend (user-supplied binaries & `OE_LICENSE`) |
+
+## GPL-Licensed Dependencies & Combined-Work Notice
+
+RxnForge itself is MIT-licensed and **contains, vendors, or redistributes no GPL-licensed
+source code**. The GPL-licensed tools listed above are never shipped inside this repository
+or inside the RxnForge wheel/sdist; they are installed separately by the user into the
+user's own environment (via `environment.yml`, `install.sh`, or the user's package manager).
+
+How RxnForge reaches each GPL tool:
+
+| Tool | License | Invocation | Notes |
+|---|---|---|---|
+| **AutoGrid4** | GPL-2.0 | Separate process (`subprocess.run(["autogrid4", ...])`) | Arm's-length invocation of an independent executable; no linking or combined work. |
+| **Open Babel** | GPL-2.0 | Separate process (`obabel`) **and** in-process Python bindings (`from openbabel import openbabel`) | The in-process import is optional and guarded, with a `subprocess` fallback on every call site. |
+| **PLIP** | GPL-2.0 | In-process Python import (`from plip.structure.preparation import PDBComplex`) | Optional Stage 5 interaction backend; RxnForge falls back to ProLIF (Apache-2.0) or its built-in RDKit geometric profiler when PLIP is absent. |
+
+**Consequence for users.** A *running environment* in which RxnForge imports PLIP and/or the
+Open Babel Python bindings in-process constitutes a combined work, and that combined work is
+governed by the upstream GPL-2.0 terms in addition to RxnForge's MIT license. Users who
+intend to **redistribute** such an environment (for example as a container image, a bundled
+appliance, or a derived product) are responsible for complying with GPL-2.0 for the combined
+work. Users who merely run RxnForge locally, and users who select the ProLIF or RDKit
+interaction backends and avoid the Open Babel bindings, are unaffected.
+
+Distributing RxnForge's own source code, under MIT alone, remains unaffected in all cases.

@@ -322,6 +322,11 @@ def test_multi_engine_consensus_gui_fig05_and_dynamic_citations(tmp_path: Path) 
     cfg = StudioConfig.with_hardware_defaults(project_dir=pdir)
     cfg.stage1.pdb_id = "1KE6"
     cfg.docking.primary_engine = "plants_chemplp"
+    # CHEMPLP scores are ~10x larger in magnitude than kcal/mol, so the reward
+    # window must be realigned to the engine's own scale. Leaving the kcal
+    # default in place saturates normalize_score() at 1.0 for every molecule.
+    cfg.sync_reward_window_to_engine()
+    assert (cfg.stage3.vina_min_kcal, cfg.stage3.vina_max_kcal) == (-60.0, -120.0)
     cfg.stage5.consensus_engines = ["plants_chemplp", "unidock_vina", "openeye_fred"]
     cfg.save_yaml(pdir / "run_config.yaml")
 

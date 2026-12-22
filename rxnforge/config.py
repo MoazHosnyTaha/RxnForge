@@ -356,6 +356,7 @@ class Stage4Config:
     top_n_candidates: int = 30
     run_aizynthfinder: bool = False
     aizynth_config_path: str | None = None
+    aizynth_timeout_sec: int = 900
 
     def sync_novelty_fields(self) -> None:
         """Keep legacy ``novelty_source`` synchronized with ``novelty_source_mode``."""
@@ -401,6 +402,8 @@ class Stage4Config:
             raise ValueError("stage4.novelty_mode must be filter or flag")
         if self.top_n_candidates < 1:
             raise ValueError("stage4.top_n_candidates must be >= 1")
+        if self.aizynth_timeout_sec < 1:
+            raise ValueError("stage4.aizynth_timeout_sec must be >= 1")
 
 
 DockingEngineId = Literal[
@@ -425,6 +428,13 @@ _ENGINE_DEFAULT_REWARD_WINDOW: dict[str, tuple[float, float]] = {
     "unidock_ad4": (-6.0, -14.0),
     "plants_chemplp": (-60.0, -120.0),
     "openeye_fred": (-6.0, -15.0),
+}
+_ENGINE_SCORE_UNITS: dict[str, str] = {
+    "unidock_vina": "kcal/mol",
+    "unidock_vinardo": "kcal/mol",
+    "unidock_ad4": "kcal/mol",
+    "plants_chemplp": "CHEMPLP score (arbitrary units)",
+    "openeye_fred": "kcal/mol",
 }
 
 
@@ -524,6 +534,45 @@ class StudioConfig:
     stage3: Stage3Config = field(default_factory=Stage3Config)
     stage4: Stage4Config = field(default_factory=Stage4Config)
     stage5: Stage5Config = field(default_factory=Stage5Config)
+
+    def reward_window_matches_engine(self) -> bool:
+        """Is the Stage 3 reward window on the right scale for the primary engine?
+
+        ``stage3.vina_min_kcal`` / ``vina_max_kcal`` are consumed verbatim by
+        ``DockingEngineAdapter.normalize_score`` for *every* engine, but the
+        engines do not share a scale: Vina/Vinardo/AD4/FRED report kcal/mol
+        (roughly -4 to -15) while PLANTS CHEMPLP reports arbitrary units an order
+        of magnitude larger (roughly -40 to -140). Leaving a kcal window in place
+        for CHEMPLP maps essentially every molecule to a normalized reward of 1.0,
+        which silently removes the docking gradient from the GFlowNet objective
+        and leaves QED as the only effective reward.
+
+        The window is accepted when its magnitude is within a 4x factor of the
+        engine's own default window, which permits ordinary tuning while
+        rejecting a cross-engine scale mismatch.
+        """
+        _, hi_default = self.docking.default_reward_window()
+        hi_cfg = float(self.stage3.vina_max_kcal)
+        if hi_default == 0.0 or hi_cfg == 0.0:
+            return True
+        ratio = abs(hi_cfg) / abs(hi_default)
+        return 0.25 <= ratio <= 4.0
+
+    def sync_reward_window_to_engine(self, *, force: bool = False) -> bool:
+        """Reset the Stage 3 reward window to the primary engine's default window.
+
+        Returns ``True`` when the window was changed. With ``force=False`` the
+        window is only replaced when it is on the wrong scale for the engine, so
+        a deliberate engine-appropriate custom window is preserved.
+        """
+        if not force and self.reward_window_matches_engine():
+            return False
+        lo, hi = self.docking.default_reward_window()
+        if (self.stage3.vina_min_kcal, self.stage3.vina_max_kcal) == (lo, hi):
+            return False
+        self.stage3.vina_min_kcal = lo
+        self.stage3.vina_max_kcal = hi
+        return True
 
     def resolved_stage5_engines(self) -> list[str]:
         """Return deduplicated Stage 5 engine list with primary engine first."""
@@ -634,6 +683,22 @@ class StudioConfig:
         self.stage3.validate()
         self.stage4.validate()
         self.stage5.validate()
+        # Cross-field: the Stage 3 reward window must be on the primary engine's
+        # own score scale, or the docking objective silently saturates.
+        if not self.reward_window_matches_engine():
+            lo, hi = self.docking.default_reward_window()
+            raise ValueError(
+                f"stage3 reward window [{self.stage3.vina_min_kcal}, "
+                f"{self.stage3.vina_max_kcal}] is on the wrong scale for "
+                f"docking.primary_engine='{self.docking.primary_engine}', whose "
+                f"scores are reported in "
+                f"'{_ENGINE_SCORE_UNITS.get(self.docking.primary_engine, 'score')}'. "
+                f"Every molecule would normalize to a near-constant reward, "
+                f"removing the docking gradient from the GFlowNet objective. "
+                f"Use the engine's default window "
+                f"vina_min_kcal={lo}, vina_max_kcal={hi} "
+                f"(or call StudioConfig.sync_reward_window_to_engine())."
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -30,6 +30,7 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
@@ -37,6 +38,7 @@ from fastapi import (
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from rxnforge import __version__
 from rxnforge.config import (
@@ -591,6 +593,63 @@ class PipelineRunner:
         self._last_line: str = ""
         self._reader_thread: threading.Thread | None = None
 
+    # -- Cross-process run guard -------------------------------------------
+    #
+    # The pipeline child is spawned with start_new_session=True, so it SURVIVES
+    # a GUI crash. With the PID tracked only in memory, a restarted GUI reported
+    # "idle" and happily launched a second pipeline against the same project
+    # directory - two concurrent writers to checkpoints/latest.ckpt and
+    # oracle_cache.jsonl. Recording the PID on disk lets any GUI instance detect
+    # a live run it does not own.
+
+    @staticmethod
+    def pid_file_for(project_dir: str | Path) -> Path:
+        return Path(project_dir) / ".rxnforge_runner.pid"
+
+    def _write_pid_file(self, project_dir: str | Path, pid: int) -> None:
+        try:
+            self.pid_file_for(project_dir).write_text(f"{pid}\n", encoding="utf-8")
+        except OSError as exc:
+            logger.warning("Could not write runner PID file: %s", exc)
+
+    def _clear_pid_file(self) -> None:
+        if not self.project_dir:
+            return
+        try:
+            self.pid_file_for(self.project_dir).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    @staticmethod
+    def external_run_pid(project_dir: str | Path) -> int | None:
+        """Return a LIVE pipeline PID recorded for this project, else ``None``.
+
+        A stale PID file (process gone) is removed so a crashed run never blocks
+        the project permanently.
+        """
+        pid_path = PipelineRunner.pid_file_for(project_dir)
+        try:
+            raw = pid_path.read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):
+            return None
+        try:
+            pid = int(raw)
+        except ValueError:
+            pid_path.unlink(missing_ok=True)
+            return None
+        if pid <= 0:
+            pid_path.unlink(missing_ok=True)
+            return None
+        try:
+            os.kill(pid, 0)  # liveness probe only; does not signal the process
+        except ProcessLookupError:
+            pid_path.unlink(missing_ok=True)
+            return None
+        except PermissionError:
+            # Exists but owned by another user: treat as live.
+            return pid
+        return pid
+
     def _append_log(self, line: str, log_file: Path | None = None) -> None:
         with self._lock:
             if line == self._last_line and (
@@ -664,6 +723,9 @@ class PipelineRunner:
             with self._lock:
                 self.returncode = rc
                 self.finished_at = ts
+                # The run is over: drop the on-disk PID guard so the project
+                # directory is immediately available again.
+                self._clear_pid_file()
                 was_paused = self._cancel_requested and rc in (0, 130, -15, 143)
                 if rc != 0 and not was_paused:
                     summary_err = f"Pipeline exited with code {rc}." + (
@@ -710,6 +772,23 @@ class PipelineRunner:
                 )
 
             abs_pdir = project_dir.resolve()
+
+            # A detached pipeline from a previous (possibly crashed) GUI instance
+            # may still own this project directory. Launching a second writer
+            # would corrupt checkpoints/latest.ckpt and oracle_cache.jsonl.
+            foreign_pid = self.external_run_pid(abs_pdir)
+            if foreign_pid is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Another RxnForge pipeline (PID {foreign_pid}) is already "
+                        f"running on this project directory, started by a different "
+                        f"GUI session. Stop that process before starting a new run, "
+                        f"or delete "
+                        f"{self.pid_file_for(abs_pdir)} if you are certain it is stale."
+                    ),
+                )
+
             cmd = [
                 sys.executable,
                 "-m",
@@ -802,6 +881,7 @@ class PipelineRunner:
                 raise HTTPException(status_code=500, detail=self.last_error) from exc
 
             self.proc = proc
+            self._write_pid_file(abs_pdir, proc.pid)
             reader = threading.Thread(
                 target=self._stream_stdout,
                 args=(proc, stdout_log),
@@ -839,15 +919,33 @@ class PipelineRunner:
         return [], since_seq
 
     def cancel(self) -> dict[str, Any]:
+        """Stop the running pipeline, escalating SIGTERM -> group SIGTERM -> SIGKILL.
+
+        The escalation waits up to ~40 s. It deliberately runs with ``self._lock``
+        RELEASED: holding the lock across those waits froze every other call that
+        takes it (``status_dict``, ``get_logs_since``), and because the log
+        WebSocket polls those from the event loop, pressing Stop used to stall the
+        entire Uvicorn event loop - the UI appeared hung exactly when the user most
+        needed feedback. The lock is taken only to claim the cancel and again to
+        record the outcome.
+        """
+        # --- Phase 1: claim the cancellation under the lock -------------------
         with self._lock:
             if not self._is_running_unlocked():
                 return {"cancelled": False, "message": "No active pipeline run."}
             assert self.proc is not None
-            pid = self.proc.pid
+            proc = self.proc
+            pid = proc.pid
             try:
                 pgid = os.getpgid(pid)
             except ProcessLookupError:
                 return {"cancelled": False, "message": "Process already exited."}
+            if self._cancel_requested:
+                return {
+                    "cancelled": False,
+                    "message": "Cancellation already in progress.",
+                    "pid": pid,
+                }
 
             self._cancel_requested = True
             logger.warning(
@@ -859,46 +957,50 @@ class PipelineRunner:
                 Path(self.project_dir) / "gui_runner.log" if self.project_dir else None,
             )
 
-            # 1. Send SIGTERM to lead Python process only so an active GPU Uni-Dock
-            #    batch finishes cleanly and StudioRxnFlowTrainer writes latest.ckpt.
+        # --- Phase 2: escalate WITHOUT the lock -------------------------------
+        # 1. Send SIGTERM to lead Python process only so an active GPU Uni-Dock
+        #    batch finishes cleanly and StudioRxnFlowTrainer writes latest.ckpt.
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.2)
+
+        # 2. If still running after 30s, send SIGTERM to entire process group (8s)
+        if proc.poll() is None:
+            logger.warning("Escalating SIGTERM to process group PGID=%d", pgid)
             try:
-                os.kill(pid, signal.SIGTERM)
+                os.killpg(pgid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-
-            deadline = time.monotonic() + 30.0
-            while time.monotonic() < deadline:
-                if self.proc.poll() is not None:
+            pg_deadline = time.monotonic() + 8.0
+            while time.monotonic() < pg_deadline:
+                if proc.poll() is not None:
                     break
                 time.sleep(0.2)
 
-            # 2. If still running after 30s, send SIGTERM to entire process group (8s)
-            if self.proc.poll() is None:
-                logger.warning("Escalating SIGTERM to process group PGID=%d", pgid)
-                try:
-                    os.killpg(pgid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                pg_deadline = time.monotonic() + 8.0
-                while time.monotonic() < pg_deadline:
-                    if self.proc.poll() is not None:
-                        break
-                    time.sleep(0.2)
+        # 3. Final SIGKILL cleanup so no orphaned GPU/worker processes survive
+        if proc.poll() is None:
+            logger.warning("Escalating to SIGKILL for PGID=%d", pgid)
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                pass
 
-            # 3. Final SIGKILL cleanup so no orphaned GPU/worker processes survive
-            if self.proc.poll() is None:
-                logger.warning("Escalating to SIGKILL for PGID=%d", pgid)
-                try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                try:
-                    self.proc.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    pass
-
-            self.returncode = self.proc.poll()
+        # --- Phase 3: record the outcome under the lock -----------------------
+        with self._lock:
+            self.returncode = proc.poll()
             self.finished_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            self._clear_pid_file()
             return {
                 "cancelled": True,
                 "pid": pid,
@@ -981,6 +1083,96 @@ class MkdirRequest(BaseModel):
 # ---------------------------------------------------------------------------
 # FastAPI app factory
 # ---------------------------------------------------------------------------
+#: Hostnames accepted in the ``Host`` header. Anything else is a DNS-rebinding
+#: attempt: an attacker-controlled domain that resolves to 127.0.0.1 would
+#: otherwise become same-origin with this server and gain read access to
+#: /api/fs/browse (a whole-filesystem lister) and every pose/report reader.
+#: "testserver" is Starlette's TestClient default and is accepted so the test
+#: suite exercises the real middleware rather than bypassing it.
+_ALLOWED_HOSTNAMES = frozenset(
+    {"127.0.0.1", "localhost", "::1", "[::1]", "testserver"}
+)
+#: Methods that change server-side state and therefore require an Origin check.
+_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _hostname_of(raw_host: str) -> str:
+    """Strip the optional ``:port`` suffix from a Host/Origin authority."""
+    host = raw_host.strip().lower()
+    if host.startswith("["):  # bracketed IPv6 literal, e.g. [::1]:8000
+        end = host.find("]")
+        if end != -1:
+            return host[: end + 1]
+        return host
+    return host.rsplit(":", 1)[0] if ":" in host else host
+
+
+def _origin_hostname(origin: str) -> str | None:
+    """Extract the hostname from an Origin/Referer URL, or None if unparseable."""
+    raw = origin.strip()
+    if not raw or raw == "null":
+        return None
+    if "//" not in raw:
+        return None
+    authority = raw.split("//", 1)[1].split("/", 1)[0]
+    return _hostname_of(authority) if authority else None
+
+
+def install_localhost_guard(app: FastAPI) -> None:
+    """Block DNS rebinding and cross-origin CSRF against the local GUI server.
+
+    The GUI ships with no authentication because it binds to loopback, but two
+    classes of attack survive that:
+
+    * **DNS rebinding** - a page on ``evil.example`` whose DNS is re-pointed at
+      127.0.0.1 becomes same-origin with this server, so every GET (including
+      ``/api/fs/browse`` and the pose/report file readers) is readable by the
+      attacker. Rejecting unexpected ``Host`` headers closes this.
+    * **Cross-origin CSRF** - FastAPI's JSON endpoints are incidentally
+      protected because a cross-origin ``application/json`` POST triggers a
+      preflight that no CORS policy answers. Bodyless POSTs
+      (``/api/shutdown``, ``/api/pipeline/cancel``) and the ``multipart/form-data``
+      upload (``/api/stage4/upload-admet``) are CORS-"simple" requests that need
+      no preflight, so any page the user visits could kill a multi-day GPU
+      campaign or write an attacker-controlled CSV. Requiring a same-origin
+      ``Origin``/``Referer`` on state-changing methods closes this.
+    """
+
+    @app.middleware("http")
+    async def _localhost_guard(request: Request, call_next: Any) -> Any:
+        host_header = request.headers.get("host", "")
+        if host_header and _hostname_of(host_header) not in _ALLOWED_HOSTNAMES:
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": (
+                        "Host header not permitted. RxnForge's GUI only accepts "
+                        "loopback hostnames (127.0.0.1 / localhost / [::1]). "
+                        "This request was blocked as a possible DNS-rebinding "
+                        "attempt."
+                    )
+                },
+            )
+
+        if request.method.upper() in _MUTATING_METHODS:
+            origin = request.headers.get("origin") or request.headers.get("referer")
+            if origin:
+                origin_host = _origin_hostname(origin)
+                if origin_host is None or origin_host not in _ALLOWED_HOSTNAMES:
+                    return JSONResponse(
+                        status_code=403,
+                        content={
+                            "detail": (
+                                "Cross-origin state-changing request blocked. "
+                                "RxnForge's GUI only accepts same-origin "
+                                "requests from the local workbench UI."
+                            )
+                        },
+                    )
+
+        return await call_next(request)
+
+
 def create_app(
     *,
     default_project_dir: str | Path | None = None,
@@ -993,6 +1185,7 @@ def create_app(
         version=__version__,
         description="Synthesis-Aware De Novo Drug Design Workbench & 3D Pose Studio",
     )
+    install_localhost_guard(app)
     runner = PipelineRunner()
     registry = RecentProjectsRegistry(
         Path(recent_registry_path) if recent_registry_path else None
@@ -1947,45 +2140,45 @@ def create_app(
             await websocket.close(code=1008)
             return
 
-        init_lines, cursor = runner.get_logs_since(0, pdir)
-        try:
-            await websocket.send_json(
-                {
-                    "type": "init",
-                    "lines": init_lines[-250:],
-                    "next_since": cursor,
-                    "runner": runner.status_dict(),
-                    "stage3_checkpoint": inspect_stage3_checkpoint(pdir),
-                    "training_metrics": _read_csv_rows(
-                        pdir / "stage3_train" / "training_metrics.csv", 2000
-                    ),
+        # Every item below touches a lock or the disk (PipelineState.load,
+        # inspect_stage3_checkpoint, and a up-to-2000-row CSV read). Running them
+        # inline in this coroutine blocked the Uvicorn event loop on every 0.6 s
+        # tick, and blocked it for the full ~40 s cancel escalation whenever the
+        # user pressed Stop. Gather each snapshot in one worker thread instead.
+        def _snapshot(since: int, *, include_stages: bool) -> dict[str, Any]:
+            lines, next_cursor = runner.get_logs_since(since, pdir)
+            payload: dict[str, Any] = {
+                "lines": lines,
+                "next_since": next_cursor,
+                "runner": runner.status_dict(),
+                "stage3_checkpoint": inspect_stage3_checkpoint(pdir),
+                "training_metrics": _read_csv_rows(
+                    pdir / "stage3_train" / "training_metrics.csv", 2000
+                ),
+            }
+            if include_stages:
+                state = PipelineState.load(pdir)
+                payload["stages"] = {
+                    str(i): {
+                        "name": STAGE_NAMES[i],
+                        "status": state.get_stage(i).status,
+                        "summary": state.get_stage(i).summary,
+                        "error": state.get_stage(i).error,
+                    }
+                    for i in range(1, 6)
                 }
-            )
+            return payload
+
+        try:
+            snap = await run_in_threadpool(_snapshot, 0, include_stages=False)
+            cursor = int(snap["next_since"])
+            snap["lines"] = snap["lines"][-250:]
+            await websocket.send_json({"type": "init", **snap})
             while True:
                 await asyncio.sleep(0.6)
-                new_lines, cursor = runner.get_logs_since(cursor, pdir)
-                state = PipelineState.load(pdir)
-                await websocket.send_json(
-                    {
-                        "type": "tick",
-                        "lines": new_lines,
-                        "next_since": cursor,
-                        "runner": runner.status_dict(),
-                        "stage3_checkpoint": inspect_stage3_checkpoint(pdir),
-                        "stages": {
-                            str(i): {
-                                "name": STAGE_NAMES[i],
-                                "status": state.get_stage(i).status,
-                                "summary": state.get_stage(i).summary,
-                                "error": state.get_stage(i).error,
-                            }
-                            for i in range(1, 6)
-                        },
-                        "training_metrics": _read_csv_rows(
-                            pdir / "stage3_train" / "training_metrics.csv", 2000
-                        ),
-                    }
-                )
+                snap = await run_in_threadpool(_snapshot, cursor, include_stages=True)
+                cursor = int(snap["next_since"])
+                await websocket.send_json({"type": "tick", **snap})
         except WebSocketDisconnect:
             return
         except Exception:

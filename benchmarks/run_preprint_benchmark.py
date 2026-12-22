@@ -61,6 +61,7 @@ from rxnforge.docking import (  # noqa: E402
 from rxnforge.reporting.citations import CITATIONS  # noqa: E402
 from rxnforge.stages.stage3_train import inspect_stage3_checkpoint  # noqa: E402
 from rxnforge.utils.docking import (  # noqa: E402
+    compute_safe_gpu_memory_mb,
     compute_symmetry_rmsd,
     parse_unidock_pdbqt,
     prepare_ligand_3d_mol,
@@ -907,6 +908,15 @@ def _worker_exp1_redock(
                 best_mode_rmsd = round(min(mode_rmsds), 3)
 
     pass_2a = bool(rmsd_a is not None and rmsd_a < 2.0)
+    # Reproducibility provenance. --max_gpu_memory is clamped against LIVE free
+    # VRAM at dock time, so the effective value differs between otherwise
+    # identical runs and is a genuine source of Uni-Dock run-to-run variance; it
+    # was previously not recorded anywhere. receptor_backends is copied forward
+    # from Stage 1 so an Exp 1 result is self-describing about which
+    # PDBFixer/Open Babel/Meeko path produced its receptor.
+    effective_gpu_mb = compute_safe_gpu_memory_mb(int(standalone_gpu_mb))
+    _rb = val.get("receptor_backends")
+    receptor_backends = _rb if isinstance(_rb, dict) else {}
     payload = {
         "pdb_id": pdb_id,
         "target_name": TARGETS_BY_PDB[pdb_id].name,
@@ -915,6 +925,11 @@ def _worker_exp1_redock(
         "engine_label": ENGINE_SHORT_LABELS.get(engine_id, engine_id),
         "prep_sec": prep_sec,
         "dock_sec": dock_sec,
+        "requested_max_gpu_memory_mb": int(standalone_gpu_mb),
+        "effective_max_gpu_memory_mb": int(effective_gpu_mb),
+        "receptor_backends": receptor_backends,
+        "search_mode": mode,
+        "seed": 42,
         "n_modes": len(dres.modes) if dres else 0,
         "best_score": (
             round(float(dres.best_score), 3)
@@ -1561,12 +1576,18 @@ def _render_bench_fig2(
                         rho, _ = spearmanr(si, sj)
                         mat[i, j] = float(rho) if np.isfinite(rho) else np.nan
         im = ax_corr.imshow(mat, cmap="RdBu_r", vmin=-1.0, vmax=1.0, aspect="auto")
+        # Make the GNINA sign inversion visible ON THE PLOT, not just in code:
+        # CNNaffinity is higher-is-better, so it is negated before Spearman to put
+        # every metric on a lower-is-better scale and make positive rho mean
+        # agreement. An un-annotated axis label would imply the raw metric.
+        axis_labels = [
+            f"−{lbl} (inv.)" if col == "gnina_cnn_affinity" else lbl
+            for col, lbl in corr_cols
+        ]
         ax_corr.set_xticks(range(n_c))
         ax_corr.set_yticks(range(n_c))
-        ax_corr.set_xticklabels(
-            [x[1] for x in corr_cols], rotation=30, ha="right", fontsize=8
-        )
-        ax_corr.set_yticklabels([x[1] for x in corr_cols], fontsize=8)
+        ax_corr.set_xticklabels(axis_labels, rotation=30, ha="right", fontsize=8)
+        ax_corr.set_yticklabels(axis_labels, fontsize=8)
         for i in range(n_c):
             for j in range(n_c):
                 if not np.isnan(mat[i, j]):
@@ -1592,7 +1613,12 @@ def _render_bench_fig2(
         )
         ax_corr.set_xticks([])
         ax_corr.set_yticks([])
-    ax_corr.set_title("B. Cross-Engine Spearman Rank Agreement (Pooled Leads)")
+    ax_corr.set_title(
+        "B. Cross-Engine Spearman Rank Agreement (Pooled Leads)\n"
+        "GNINA CNNaffinity sign-inverted (−) to a lower-is-better scale; "
+        "ρ > 0 = agreement",
+        fontsize=9.0,
+    )
 
     # Bottom-right: Murcko scaffold uniqueness & pairwise overlap breakdown
     ax_scaf = fig.add_subplot(gs[1, 1])
@@ -1704,6 +1730,9 @@ def _summarize_campaign_dir(
     pb_pass_pct: float | None = None
     az_solve_pct: float | None = None
     novel_pct: float | None = None
+    pb_evaluated_n: int = 0
+    az_evaluated_n: int = 0
+    novel_evaluated_n: int = 0
     best_vina: float | None = None
     best_vinardo: float | None = None
     best_ad4: float | None = None
@@ -1726,17 +1755,27 @@ def _summarize_campaign_dir(
                     scaffolds = _extract_murcko_scaffolds(
                         lead_df["canon_smiles"].dropna().astype(str).tolist()
                     )
+                # Each percentage below is computed over the leads for which the
+                # check actually produced a verdict, which is NOT necessarily
+                # every generated lead: PoseBusters returns None for a missing
+                # pose file or an internal error, AiZynthFinder returns None when
+                # the CLI is absent or times out, and novelty is None when it was
+                # never verified. The evaluated denominator is therefore reported
+                # alongside every percentage instead of being left implicit.
                 if "posebusters_pass" in lead_df.columns:
                     pb_s = lead_df["posebusters_pass"].dropna()
-                    if len(pb_s):
+                    pb_evaluated_n = int(len(pb_s))
+                    if pb_evaluated_n:
                         pb_pass_pct = round(100.0 * float(pb_s.astype(bool).mean()), 1)
                 if "aizynth_solved" in lead_df.columns:
                     az_s = lead_df["aizynth_solved"].dropna()
-                    if len(az_s):
+                    az_evaluated_n = int(len(az_s))
+                    if az_evaluated_n:
                         az_solve_pct = round(100.0 * float(az_s.astype(bool).mean()), 1)
                 if "is_novel" in lead_df.columns:
                     nv_s = lead_df["is_novel"].dropna()
-                    if len(nv_s):
+                    novel_evaluated_n = int(len(nv_s))
+                    if novel_evaluated_n:
                         novel_pct = round(100.0 * float(nv_s.astype(bool).mean()), 1)
 
                 def _min_col(col: str) -> float | None:
@@ -1797,6 +1836,49 @@ def _summarize_campaign_dir(
                 if n_lines > 0:
                     chembl_actives = n_lines
 
+    # ------------------------------------------------------------------
+    # Novelty gating & ChEMBL cap transparency.
+    #
+    # Stage 4 marks every candidate is_novel=None when it retrieved zero known
+    # actives, so novel_pct is already None for runs produced by RxnForge >=
+    # 1.0.2. Campaigns written by 1.0.1 recorded is_novel=True in that case,
+    # which an unguarded mean turns into a confident "100.0% novel" for a check
+    # that never ran. Gate explicitly on the reference-set size so both old and
+    # new campaign directories report '—' rather than a fabricated 100%.
+    # ------------------------------------------------------------------
+    novelty_verified = s4_nov.get("novelty_verified")
+    if novelty_verified is None:
+        # Backward compatibility with v1.0.1 campaign directories.
+        novelty_verified = bool(chembl_actives)
+    if not novelty_verified or not chembl_actives:
+        novel_pct = None
+        novel_evaluated_n = 0
+
+    chembl_truncated: bool | None = None
+    chembl_cap: int | None = None
+    chembl_total_available: int | None = None
+    for src in (
+        s4_nov,
+        _safe_read_json(
+            camp_dir / "stage4_filter" / "chembl_known_actives.meta.json"
+        ),
+    ):
+        if chembl_truncated is None and "truncated" in src:
+            chembl_truncated = bool(src.get("truncated"))
+        if chembl_cap is None and src.get("max_molecules_cap") is not None:
+            with contextlib.suppress(TypeError, ValueError):
+                chembl_cap = int(src["max_molecules_cap"])
+        if (
+            chembl_total_available is None
+            and src.get("total_records_available") is not None
+        ):
+            with contextlib.suppress(TypeError, ValueError):
+                chembl_total_available = int(src["total_records_available"])
+    if chembl_truncated is None and chembl_cap is not None and chembl_actives:
+        # Older metadata without an explicit flag: sitting exactly on the cap is
+        # itself evidence of truncation.
+        chembl_truncated = chembl_actives >= chembl_cap
+
     row = {
         "campaign": spec.task_id,
         "pdb_id": spec.pdb_id,
@@ -1811,9 +1893,15 @@ def _summarize_campaign_dir(
         "final_leads_n": n_final,
         "unique_scaffolds": len(scaffolds) if lead_df is not None else None,
         "novel_pct": novel_pct,
+        "novel_evaluated_n": novel_evaluated_n,
         "chembl_actives": chembl_actives,
+        "chembl_actives_truncated": chembl_truncated,
+        "chembl_actives_cap": chembl_cap,
+        "chembl_actives_total_available": chembl_total_available,
         "aizynth_solved_pct": az_solve_pct,
+        "aizynth_evaluated_n": az_evaluated_n,
         "posebusters_pass_pct": pb_pass_pct,
+        "posebusters_evaluated_n": pb_evaluated_n,
         "mean_qed": mean_qed,
         "mean_sa": mean_sa,
         "best_vina_kcal": best_vina,

@@ -54,7 +54,11 @@ _GNINA_CNN_AFF_RE = re.compile(r"CNNaffinity:\s*([-+]?\d+(?:\.\d+)?)", re.IGNORE
 _PYMOL_LEAD_COLORS = ["teal", "salmon", "gold", "violet", "forest", "marine", "orange"]
 
 
-def compute_consensus_rankings(df: pd.DataFrame) -> pd.DataFrame:
+def compute_consensus_rankings(
+    df: pd.DataFrame,
+    *,
+    include_gnina_score_in_consensus: bool = False,
+) -> pd.DataFrame:
     """Compute transparent mean-rank consensus across all active scoring engines.
 
     Lower-is-better docking score columns considered when present and non-null:
@@ -62,9 +66,65 @@ def compute_consensus_rankings(df: pd.DataFrame) -> pd.DataFrame:
         ``plants_chemplp_score``, ``openeye_fred_score``
     Higher-is-better CNN columns considered when present and non-null:
       - ``gnina_cnn_affinity``, ``gnina_cnn_score``
+
+    Three properties this function guarantees, each of which a naive mean-rank
+    consensus gets wrong:
+
+    1. **No partial-engine inflation.** A molecule that an engine failed to dock
+       is imputed the *worst* rank (``n_leads + 1``) for that engine instead of
+       being averaged over a smaller denominator. Averaging only the engines that
+       happened to succeed silently rewards failure, because a molecule scored by
+       one lenient engine can outrank a molecule scored honestly by five. The
+       per-row count of genuinely scored engines is reported in
+       ``engines_scored_n`` so partial coverage stays visible.
+    2. **No GNINA double-weighting.** GNINA emits two strongly correlated heads
+       (``CNNscore`` and ``CNNaffinity``). Only ``CNNaffinity`` enters the
+       consensus mean by default, so GNINA carries the same weight as any single
+       docking engine; ``rank_gnina_score`` is still computed and exported for
+       tables, figures and ``pose_catalog.json``. Pass
+       ``include_gnina_score_in_consensus=True`` to restore the legacy
+       double-counted behaviour.
+    3. **The co-crystallized reference never shifts lead ranks.** Rows flagged
+       ``is_reference`` are excluded from the ranking population, so generated
+       leads rank cleanly 1..N. The reference keeps an informative *insertion*
+       rank in every ``rank_*`` column and in ``consensus_mean_rank`` (where it
+       would fall among the leads), is given ``consensus_rank = 0`` to mark it as
+       not a ranked lead, and its integer insertion position is reported in
+       ``reference_rank``.
     """
     out = df.copy()
+    if out.empty:
+        return out
+
+    if "is_reference" in out.columns:
+        ref_mask = out["is_reference"].fillna(False).astype(bool).to_numpy()
+    else:
+        ref_mask = np.zeros(len(out), dtype=bool)
+    lead_mask = ~ref_mask
+    n_leads = int(lead_mask.sum())
+    if n_leads == 0:
+        # Degenerate frame (reference rows only): rank everything together.
+        lead_mask = np.ones(len(out), dtype=bool)
+        ref_mask = np.zeros(len(out), dtype=bool)
+        n_leads = len(out)
+    worst_rank = float(n_leads + 1)
+
+    scored_cols: list[str] = []
     rank_cols: list[str] = []
+
+    def _rank_one(col: str, rcol: str, *, ascending: bool) -> None:
+        """Rank ``col`` over leads only; give the reference an insertion rank."""
+        lead_vals = out.loc[lead_mask, col]
+        out[rcol] = np.nan
+        out.loc[lead_mask, rcol] = lead_vals.rank(ascending=ascending, method="min")
+        for idx in out.index[ref_mask]:
+            v = out.at[idx, col]
+            if pd.isna(v):
+                continue
+            better = (lead_vals < v) if ascending else (lead_vals > v)
+            out.at[idx, rcol] = float(int(better.sum()) + 1)
+        scored_cols.append(col)
+        rank_cols.append(rcol)
 
     lower_better_cols = (
         ("vina_kcal", "rank_vina"),
@@ -75,36 +135,55 @@ def compute_consensus_rankings(df: pd.DataFrame) -> pd.DataFrame:
     )
     for col, rcol in lower_better_cols:
         if col in out.columns and out[col].notna().any():
-            out[rcol] = out[col].rank(ascending=True, method="min")
-            rank_cols.append(rcol)
+            _rank_one(col, rcol, ascending=True)
 
     if (
         not rank_cols
         and "primary_score" in out.columns
         and out["primary_score"].notna().any()
     ):
-        out["rank_primary"] = out["primary_score"].rank(ascending=True, method="min")
-        rank_cols.append("rank_primary")
+        _rank_one("primary_score", "rank_primary", ascending=True)
 
     if "gnina_cnn_affinity" in out.columns and out["gnina_cnn_affinity"].notna().any():
-        out["rank_gnina_aff"] = out["gnina_cnn_affinity"].rank(
-            ascending=False, method="min"
-        )
-        rank_cols.append("rank_gnina_aff")
+        _rank_one("gnina_cnn_affinity", "rank_gnina_aff", ascending=False)
     if "gnina_cnn_score" in out.columns and out["gnina_cnn_score"].notna().any():
-        out["rank_gnina_score"] = out["gnina_cnn_score"].rank(
-            ascending=False, method="min"
-        )
-        rank_cols.append("rank_gnina_score")
+        # Computed and exported for display, but excluded from the consensus mean
+        # by default so GNINA is not weighted twice against each docking engine.
+        _rank_one("gnina_cnn_score", "rank_gnina_score", ascending=False)
+        if not include_gnina_score_in_consensus:
+            rank_cols.remove("rank_gnina_score")
+            scored_cols.remove("gnina_cnn_score")
 
-    if rank_cols:
-        out["consensus_mean_rank"] = out[rank_cols].mean(axis=1).round(2)
-        out["consensus_rank"] = (
-            out["consensus_mean_rank"].rank(ascending=True, method="min").astype(int)
+    # Engines that produced a real score for this molecule, before imputation.
+    if scored_cols:
+        out["engines_scored_n"] = (
+            out[scored_cols].notna().sum(axis=1).astype(int)
         )
     else:
+        out["engines_scored_n"] = 0
+
+    if rank_cols:
+        # Impute the WORST rank for every active engine that failed on a molecule,
+        # so a shrinking denominator can never inflate a candidate's mean rank.
+        imputed = out[rank_cols].fillna(worst_rank)
+        out["consensus_mean_rank"] = imputed.mean(axis=1).round(2)
+        lead_means = out.loc[lead_mask, "consensus_mean_rank"]
+        out["consensus_rank"] = 0
+        out.loc[lead_mask, "consensus_rank"] = (
+            lead_means.rank(ascending=True, method="min").astype(int)
+        )
+        out["consensus_rank"] = out["consensus_rank"].astype(int)
+        if ref_mask.any():
+            out["reference_rank"] = 0
+            for idx in out.index[ref_mask]:
+                rv = out.at[idx, "consensus_mean_rank"]
+                out.at[idx, "reference_rank"] = (
+                    int((lead_means < rv).sum()) + 1 if pd.notna(rv) else 0
+                )
+            out["reference_rank"] = out["reference_rank"].astype(int)
+    else:
         out["consensus_mean_rank"] = 1.0
-        out["consensus_rank"] = 1
+        out["consensus_rank"] = np.where(ref_mask, 0, 1).astype(int)
 
     tie_col = (
         "primary_score"
@@ -1006,6 +1085,7 @@ def generate_final_report(
     sep = "| " + " | ".join("---" for _ in cols) + " |"
     lines.extend([header, sep])
     for _, row in consensus_df.iterrows():
+        row_is_ref = bool(row.get("is_reference", False))
         vals = []
         for col_key, _ in cols:
             v = row.get(col_key)
@@ -1015,6 +1095,9 @@ def generate_final_report(
                 vals.append("PASS" if v else "FAIL")
             elif col_key in ("delta_vina_vs_ref", "delta_primary_vs_ref"):
                 vals.append(f"{float(v):+.2f}")
+            elif col_key == "consensus_rank" and row_is_ref:
+                # Excluded from the ranking population (consensus_rank == 0).
+                vals.append("REF")
             elif col_key in ("consensus_rank", "route_steps"):
                 vals.append(str(int(round(float(v)))))
             elif isinstance(v, float):
@@ -2048,7 +2131,9 @@ def run_stage5(
             for key, _, _ in lb_cols:
                 v = r.get(key)
                 if key == "consensus_rank":
-                    row_vals.append(str(int(v)))
+                    # The reference is deliberately unranked (consensus_rank == 0)
+                    # so it cannot shift generated-lead ranks 1..N.
+                    row_vals.append("[dim]REF[/]" if is_ref else str(int(v)))
                 elif key == "mol_id":
                     row_vals.append(f"[bold magenta]{v} (REF)[/]" if is_ref else str(v))
                 elif key == "posebusters_pass":

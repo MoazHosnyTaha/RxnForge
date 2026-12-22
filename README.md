@@ -69,6 +69,22 @@ Verify your environment at any time:
 rxnforge --preflight
 ```
 
+### Python Version & Platform Notes
+
+RxnForge v1.0.x pins **Python 3.10** (`environment.yml`) because the full
+scientific stack — RDKit, OpenMM/PDBFixer, Open Babel, Meeko, AiZynthFinder and
+the pinned RxnFlow v2 commit — is validated together on that interpreter, and
+all published v1.0.1 benchmarks were produced on it (Python 3.10.22,
+`torch 2.11.0+cu128`). Python 3.10 reached upstream end-of-life in October 2026
+and no longer receives security fixes, so **migration to Python 3.11+ is planned
+for v1.1.0**, once every pinned dependency is revalidated. `pyproject.toml`
+declares `requires-python = ">=3.10"` and RxnForge's own code is 3.11-compatible;
+the constraint is the dependency set, not the package.
+
+`install.sh` installs `torch>=2.1,<3.0` with an upper bound so a future major
+PyTorch release cannot silently break a fresh install against the pinned RxnFlow
+commit.
+
 ---
 
 ## Supported Docking Engines
@@ -180,3 +196,15 @@ If you use **RxnForge** in your publications, please cite RxnForge alongside ups
 ## License
 
 **RxnForge** is released under the [MIT License](LICENSE). See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for upstream software and bundled asset attributions.
+
+RxnForge itself ships **no GPL-licensed source code**. Some of the external
+scientific tools it orchestrates are GPL-2.0 — **AutoGrid4** (separate process),
+**Open Babel** and **PLIP** (optional in-process Python imports) — and are
+installed separately into your own environment by `install.sh` or
+`environment.yml`. A *running environment* that imports PLIP or the Open Babel
+bindings forms a combined work governed by the upstream GPL-2.0 terms in
+addition to RxnForge's MIT license; this matters if you **redistribute** such an
+environment (for example as a container image). Running RxnForge locally, or
+selecting the ProLIF (Apache-2.0) or built-in RDKit interaction backends, is
+unaffected. See the
+[GPL-Licensed Dependencies & Combined-Work Notice](THIRD_PARTY_LICENSES.md#gpl-licensed-dependencies--combined-work-notice).

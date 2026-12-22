@@ -15,6 +15,10 @@ ASSUME_YES=0
 
 RXNFLOW_GIT_URL="git+https://github.com/SeonghwanSeo/RxnFlow.git@0693e98"
 PLIP_SPEC="plip==2.4.0"
+# Upper-bounded so a future major PyTorch release cannot silently break a
+# fresh install against the pinned RxnFlow commit above. v1.0.1 benchmarks
+# were produced with torch 2.11.0+cu128.
+TORCH_SPEC="torch>=2.1,<3.0"
 
 # ANSI colors (disabled if not a TTY)
 if [ -t 1 ]; then
@@ -256,7 +260,7 @@ fi
 # ----------------------------------------------------------------------------
 info "Step 3/6: Installing PyTorch, RxnFlow v2, PLIP, and RxnForge..."
 run_cmd "$ENV_PY" -m pip install --upgrade-strategy only-if-needed \
-  torch --index-url "$TORCH_INDEX_URL"
+  "$TORCH_SPEC" --index-url "$TORCH_INDEX_URL"
 
 run_cmd "$ENV_PY" -m pip install --upgrade-strategy only-if-needed \
   -r "$SCRIPT_DIR/requirements-pip.txt"
