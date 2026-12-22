@@ -29,6 +29,8 @@ jobs:
             python=3.10
             pip
             rdkit
+            openbabel
+            gemmi
             numpy<2.3
             scipy
             pandas
